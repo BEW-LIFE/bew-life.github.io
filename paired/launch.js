@@ -64,9 +64,88 @@ function child(assets,initial,anchor,temporary){
  addEventListener('click',e=>{let a=e.target.closest?.('a[href]');if(!a)return;let href=a.getAttribute('href');if(href.startsWith('#'))return;e.preventDefault();if(Object.hasOwn(assets,href)&&href.endsWith('.html'))send('page',{file:href})},true)
  addEventListener('load',()=>send('loaded',{nodes:document.body?.childElementCount||0,controls:document.querySelectorAll('button,input,canvas,svg,a').length,overflow:document.documentElement.scrollWidth-innerWidth}))
 }
+function chipRenderer(){
+ const surface=document.createElement('canvas')
+ let gpu,flat,checked=false,previous='',lastLeaves=null,hadMotion=false
+ try{gpu=new THREE.WebGLRenderer({antialias:true})}catch{}
+ function fallback(){
+  if(flat)return
+  flat=document.createElement('canvas')
+  flat.style.cssText='position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:0'
+  canvas.after(flat)
+  document.getElementById('hud').style.zIndex=2
+  document.getElementById('tip').style.zIndex=2
+ }
+ const canvas=gpu?gpu.domElement:surface
+ canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();fallback()})
+ function paint(camera){
+  camera.updateMatrixWorld()
+  const key=camKey()+':'+lastBuild+':'+innerWidth+':'+innerHeight
+  if(previous===key&&!flying.length&&!hadMotion&&lastLeaves===leaves.length)return
+  previous=key;lastLeaves=leaves.length;hadMotion=!!flying.length
+  const w=innerWidth,h=innerHeight,d=Math.min(2,devicePixelRatio)
+  if(flat.width!==Math.floor(w*d)||flat.height!==Math.floor(h*d)){flat.width=w*d;flat.height=h*d}
+  const ctx=flat.getContext('2d')
+  ctx.setTransform(d,0,0,d,0,0)
+  ctx.fillStyle='#9fd3ff';ctx.fillRect(0,0,w,h)
+  const horizon=h/2-Math.tan(pitch)*h/(2*Math.tan(camera.fov*Math.PI/360))
+  ctx.fillStyle='#6b8f4e';ctx.fillRect(0,horizon,w,h-horizon)
+  const items=[],pos=new THREE.Vector3(),mat=new THREE.Matrix4()
+  for(let i=0;i<inst.count;i++){
+   inst.getMatrixAt(i,mat);pos.setFromMatrixPosition(mat)
+   items.push([pos.distanceToSquared(camera.position),i])
+  }
+  for(const m of flying){m.updateMatrix();items.push([m.position.distanceToSquared(camera.position),m])}
+  const color=new THREE.Color(),inv=new THREE.Matrix4(),eye=new THREE.Vector3()
+  for(const [,i] of items.sort((a,b)=>b[0]-a[0])){
+   if(typeof i==='number'){inst.getMatrixAt(i,mat);color.copy(palette[hash(...leaves[i])%palette.length])}
+   else{mat.copy(i.matrix);color.copy(i.material.color)}
+   eye.copy(camera.position).applyMatrix4(inv.copy(mat).invert())
+   const pts=[]
+   for(let j=0;j<8;j++){
+    pos.set((j&1)-.5,((j>>1)&1)-.5,((j>>2)&1)-.5).applyMatrix4(mat).project(camera)
+    pts.push([(1+pos.x)*w/2,(1-pos.y)*h/2,pos.z])
+   }
+   if(pts.some(p=>p[2]>1||p[2]<-1))continue
+   for(const [axis,bit,a,b] of [['x',1,2,4],['y',2,1,4],['z',4,1,2]]){
+    if(Math.abs(eye[axis])<=.5)continue
+    const start=eye[axis]>0?bit:0
+    ctx.fillStyle=color.clone().multiplyScalar(axis==='y'?1.28:start?(axis==='x'?.91:1.03):.66).getStyle()
+    ctx.beginPath()
+    for(const j of [start,start+a,start+a+b,start+b])ctx.lineTo(pts[j][0],pts[j][1])
+    ctx.closePath();ctx.fill()
+   }
+  }
+ }
+ return {domElement:canvas,setPixelRatio(d){gpu?.setPixelRatio(d)},setSize(w,h){
+  if(gpu)gpu.setSize(w,h)
+  else{canvas.width=w;canvas.height=h}
+ },render(scene,camera){
+  if(!innerWidth||!innerHeight)return
+  if(!flat&&gpu)try{
+   gpu.render(scene,camera)
+   if(!checked){
+    const gl=gpu.getContext(),p=new Uint8Array(4)
+    for(const x of [.15,.5,.78]){
+     gl.readPixels(Math.floor(gl.drawingBufferWidth*x),Math.floor(gl.drawingBufferHeight*.52),1,1,gl.RGBA,gl.UNSIGNED_BYTE,p)
+     if(p[0]>p[1]&&p[1]>p[2]){checked=true;break}
+    }
+    if(!checked)fallback()
+   }
+  }catch{fallback()}
+  if(!gpu)fallback()
+  if(flat)paint(camera)
+ }}
+}
+
 function mount(host,assets,state,anchor='',file='index.html'){
  if(!Object.hasOwn(assets,file)||!file.endsWith('.html'))throw Error('Missing screen')
  let html=dec.decode(Uint8Array.from(atob(assets[file].split(',')[1]),c=>c.charCodeAt(0)))
+ if(assets['three.min.js']&&html.includes('function chipLeaf(')){
+  html=html.replace('new THREE.WebGLRenderer({ antialias: true })',()=> '('+chipRenderer.toString()+')()')
+   .replace('ui(); requestAnimationFrame(loop);','ui(); loop(performance.now());')
+   .replace('function resize() {','function resize() { if(!innerWidth||!innerHeight)return;')
+ }
  const policy="default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; frame-src about:; connect-src data:; base-uri 'none'; form-action 'none'; object-src 'none'"
  const headEnd=html.search(/<\/head>|<body\b/i)
  const first=headEnd<0?html.length:headEnd
