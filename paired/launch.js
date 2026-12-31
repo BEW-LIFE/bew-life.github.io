@@ -442,7 +442,7 @@ function createDriveAuth({clientId, env = globalThis}) {
     const keys = [...url.searchParams.keys()]
     const list = url.pathname === '/drive/v3/files' &&
       keys.every(k => ['q','fields','pageSize','spaces','pageToken'].includes(k)) &&
-      (/^'[\w-]+' in parents and trashed = false(?: and name = '(?:[\w-]+\.lifereply|life-(?:pair|library)\.bin)')?$/.test(url.searchParams.get('q')) ||
+      (/^'[\w-]+' in parents and trashed = false(?: and name = '(?:[\w-]+\.lifereply)')?$/.test(url.searchParams.get('q')) ||
        url.searchParams.get('q')==="'root' in parents and trashed = false and name = 'LIFE Sync' and mimeType = 'application/vnd.google-apps.folder'")
     const media = /^\/drive\/v3\/files\/[\w-]+$/.test(url.pathname) && url.search === '?alt=media'
     const generate = url.pathname === '/drive/v3/files/generateIds' && url.search === '?count=1&space=drive'
@@ -469,30 +469,14 @@ return {createDriveAuth}})();
 
 const auth=createDriveAuth({clientId:'864870917649-c434hham1e8egakuv26jbij1jvae0rel.apps.googleusercontent.com'})
 const byId=id=>document.getElementById(id)
-const host=byId('host'),apps=byId('apps'),drive=byId('drive'),retry=byId('retry'),back=byId('back'),edits=byId('edits')
+const host=byId('host'),drive=byId('drive'),retry=byId('retry'),back=byId('back'),edits=byId('edits')
 const say=text=>byId('status').textContent=text
-const slots=Array.from({length:37},(_,i)=>String(i)).filter(s=>!['9','11','15','16','25'].includes(s))
 function database(name,create){
  return new Promise((ok,no)=>{
   const q=indexedDB.open(name)
   q.onupgradeneeded=()=>{if(create)q.result.createObjectStore('packages');else q.transaction.abort()}
   q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);q.onblocked=()=>no(Error('Unavailable'))
  })
-}
-async function paired(){
- const life=await database('life-paired-v1',false)
- try{
-  const read=k=>new Promise((ok,no)=>{
-   const r=life.transaction('life','readonly').objectStore('life').get(k)
-   r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)
-  })
-  const {key,folderId}=await read('identity')
-  if(!key||key.extractable||key.algorithm.name!=='AES-GCM'||typeof folderId!=='string'||!/^[\w-]+$/.test(folderId))throw Error('Pair first')
-  const m=await read('manifest')
-  const manifest=JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:m.iv,additionalData:enc.encode('manifest')},key,m.body)))
-  if(!manifest||Object.keys(manifest).length!==7)throw Error('Incomplete pairing')
-  return {key,folderId}
- }finally{life.close()}
 }
 // State and pending exchange share one IndexedDB record. Never hold the edit lock across network I/O.
 async function loadState(db,identity,slot,options={}){
@@ -670,35 +654,12 @@ async function loadState(db,identity,slot,options={}){
  return {state,write,step,status,reviewInitial,history:async()=> (await read()).data.history}
 }
 
-const lifeRules={"tabs":{"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855":[0,"9bc56096ea757f786a231c29df4dbdf6c58d1368d91a734e21a33c7487837895"],"5b08a9dfc2c8dbf86c2b22912bd3d27769ffb766becf61592ffdd0b57ce54ddc":[356,"bbec9a14e503cd23d7dbc05587fe18e89ac73d0b81c757a5e1bc4dbd4282c307"],"e50d6842338ff087684513c41924f3b38e5e9ca50810a292efa5a7d99fa77757":[7,"843f9ada16c32fffe60fd67869af337ce96b3839cbb96b5886df97fdf2ae977a"],"ed6f8e50548aa1e0af8ca8002e33c596e1ca0cb1d54b15072e4c70beb006e8bd":[764,"464308dc44276453ca95f8c225a26ef3652d02f0762f20d7f26be586c148c336"],"8be6c1e197831ca5fc095683b2ef4acdd9fa51f7a9f4b3eaba90dd795847ae5c":[360,"258faf3bb01094dcdd8339d3da8307b792f00db00457e81ac577a976ad54b4c0"]},"books":["0e4f6fda4b1338cdf32aa26b69955773a3acd25abaa4bfc44059654753d31f1f","24139acab8ea774521ff31f434fbb7708552a300bc839495ac0e209e37cbbcc5","3b76d5941036d4a602bab0182cef7ea13f2bde6a623e86af963ebb4c362034fa","67b70edad1250df4f7934640315fd9045d232a6e783ae3e8bbf17b9e650a5357"],"root":"0b55c94483f361ad5024e175dc4091067163f5b7c4ccfce75ff74c805623bd31"}
-async function lifeHash(s){
- const b=await crypto.subtle.digest('SHA-256',enc.encode(s))
- return Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('')
-}
-async function lifeSend(key,kind,anchor){
- const iv=crypto.getRandomValues(new Uint8Array(12)),id='suite-route-v1/'+kind
- const body=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(id)},key,enc.encode(JSON.stringify({anchor,at:Date.now()})))
- sessionStorage.setItem(id,JSON.stringify([...iv,...new Uint8Array(body)]))
-}
-async function lifeTake(key,kind){
- try{
-  const id='suite-route-v1/'+kind,t=sessionStorage.getItem(id)
-  if(!t)return null
-  sessionStorage.removeItem(id)
-  if(t.length>1024)return null
-  const bytes=new Uint8Array(JSON.parse(t))
-  const {anchor,at}=JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12),additionalData:enc.encode(id)},key,bytes.slice(12))))
-  return typeof anchor==='string'&&Number.isSafeInteger(at)&&Math.abs(Date.now()-at)<180000?anchor:null
- }catch{return null}
-}
-
 function allowed(current,m,assets){
  if(!m||typeof m!=='object'||m.anchor!==undefined&&(typeof m.anchor!=='string'||m.anchor.length>512))return false
  if(m.type==='page')return ['uber.html','door.html','Biology.html','Foundations.html','Math.html','index.html'].includes(m.file)&&Object.hasOwn(assets,m.file)
- const routes={'3':['10','20'],'10':['3','10','20'],'20':['3','10'],'17':['5','11'],'34':['11']}
+ const routes={'3':['10','20'],'10':['3','10','20'],'20':['3','10'],'17':['5']}
  if(m.type!=='open-app'||!routes[current]?.includes(m.slot))return false
  if(m.slot==='5')return typeof m.anchor==='string'&&/^[a-zA-Z0-9_-]{22}$/.test(m.anchor)
- if(m.slot==='11')return !m.anchor||/^[0-9a-f]{8}-[0-9a-f]{4}$/.test(m.anchor)
  return true
 }
 let db,identity,current=null,pending=null,working=false,writes=Promise.resolve(),failed=false,trail=[],timer,exiting=false
@@ -748,26 +709,23 @@ addEventListener('online',()=>scheduleState())
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleState()})
 
 function controls(){
- apps.disabled=!db||exiting||failed
- back.disabled=exiting||failed||!current&& !pending||!pending&&!trail.length
- retry.disabled=(!pending&&!current?.store)||working||failed
+ back.hidden=!trail.length
+ back.disabled=working||exiting||failed
+ drive.hidden=retry.hidden=!db
  drive.disabled=!db||auth.isConnected()||failed||googleLoading||connecting||!navigator.onLine
  drive.textContent=auth.isConnected()?'Connected':!navigator.onLine?'Offline':connecting?'Signing in…':googleLoading?'Loading Google…':googleReady()?'Connect':'Retry Google'
 }
 function navigate(slot,anchor='',file='index.html',returning=false){
  if(exiting||failed)return
- if(slots.length===1&&slot!==single){
-  const destination=slot==='11'?'./':'./a'+slot+'.html'
-  if(!['3','5','10','11','20'].includes(slot))return
-  say('Open the linked app with its own connection. The exact section requires paired LIFE.')
-  const link=document.createElement('a');link.href=destination;link.textContent=slot==='11'?'Open LIFE':'Open app '+slot
-  link.addEventListener('click',async e=>{e.preventDefault();if(!working&&!exiting&&!failed&&await flush())location.assign(destination)})
-  byId('status').append(link);return
+ if(slot!==single){
+  if(!['3','5','10','20'].includes(slot))return
+  const link=document.createElement('a')
+  link.href='./a'+slot+'.html'
+  link.textContent='Open '+({'3':'CSV Viewer','5':'Docs','10':'Index','20':'Sheets'})[slot]
+  link.addEventListener('click',async e=>{e.preventDefault();if(!working&&!exiting&&!failed&&await flush())location.assign(link.href)})
+  byId('status').replaceChildren(link);return
  }
- if(!slots.includes(slot)&&slot!=='11')return
  pending={slot,anchor,file,returning}
- try{sessionStorage.setItem('suite-last',slot)}catch{}
- apps.value=slot
  pump()
 }
 async function flush(){
@@ -793,7 +751,7 @@ async function pump(){
  const target=pending,{slot,anchor,file}=target
  try{
   let assets=null
-  if(slot!=='11'){
+  {
    const io=durableSlot(db,slot)
    const channel=installChannel({...identity,slot,...io,authorizedFetch:auth.authorizedFetch})
    const x=await io.read()
@@ -823,26 +781,13 @@ async function pump(){
   exiting=true;controls()
   if(!await flush()){say('Keep this screen open. Could not confirm edits.');return}
   const next={slot,anchor,file,assets}
-  if(assets){
-   next.store=await loadState(db,identity,slot)
-   next.frame=mount(host,assets,next.store.state,anchor,file)
-   say('Opened from this device')
-  }else{
-   await lifeSend(identity.key,'reader',anchor)
-   sessionStorage.setItem('suite-last',current?.slot||'')
-   location.assign('./')
-   return
-  }
+  next.store=await loadState(db,identity,slot)
+  next.frame=mount(host,assets,next.store.state,anchor,file)
+  say('Opened from this device')
   if(target.returning==='refresh'){}else if(target.returning)trail.pop()
   else if(current&&!(current.slot==='10'&&slot==='10'&&current.file==='index.html'&&anchor&&anchor===current.anchor&&((file==='uber.html'&&anchor.startsWith('uber:'))||(file==='door.html'&&anchor.startsWith('door:')))))trail.push([current.slot,current.anchor,current.file])
   current=next;pending=null;showFileHistory(next)
-  if(assets&&apps.options){
-   const match=dec.decode(Uint8Array.from(atob(assets['index.html'].split(',')[1].slice(0,8192)),c=>c.charCodeAt(0))).match(/<title>([^<]{1,100})<\/title>/i)
-   const option=[...apps.options].find(x=>x.value===slot)
-   if(option&&match&&!option.textContent)option.textContent=match[1]
-  }
   edits.textContent=assets?'Checking local changes…':'';scheduleState()
-  try{sessionStorage.setItem('suite-last',slot)}catch{}
  }catch{
   if(target!==pending)return
   if(current?.frame)current.frame.inert=false
@@ -901,53 +846,25 @@ drive.onclick=async()=>{
  connecting=true;controls()
  try{
   await auth.connect()
-  say(current||pending?'Connected. Checking for PC changes.':'Connected. Choose an app.')
+  say(current||pending?'Connected. Checking for PC changes.':'Connected. Opening app…')
   pump();scheduleState()
  }catch{say('Drive connection cancelled or unavailable.')}
  finally{connecting=false;controls()}
 }
-apps.onchange=()=>navigate(apps.value)
 retry.onclick=()=>pending?pump():scheduleState(0)
-back.onclick=()=>{
- if(pending){pending=null;clearTimeout(timer);apps.value=current?.slot||'';try{sessionStorage.setItem('suite-last',apps.value)}catch{};say('Paused. Select the app again to resume.');controls()}
- else if(trail.length)navigate(...trail.at(-1),true)
-}
-document.addEventListener('click',async e=>{
- const a=e.target.closest?.('a[href]')
- if(!a||a.origin!==location.origin||a.pathname!==new URL('./',location.href).pathname)return
- e.preventDefault()
- if(exiting||failed)return
- if(!current){location.assign('./');return}
- if(working){say('Wait for the current transfer step, then tap LIFE.');return}
- exiting=true;clearTimeout(timer);pending=null;controls()
- if(await flush()&&!failed){location.assign('./');return}
- exiting=false;controls();say('Keep this screen open. Could not confirm edits.')
-})
-async function startSuite(){
+back.onclick=()=>{if(!pending&&trail.length)navigate(...trail.at(-1),true)}
+async function startApp(){
  if(window!==top||!window.isSecureContext||!navigator.locks)throw Error('Unsupported')
- if(!slots.includes(single))throw Error()
+ if(location.pathname.split('/').pop()!=='a'+single+'.html')throw Error()
+ packageRequest(single,[])
  identity=await standaloneIdentity()
- if(identity.session)slots.splice(0,slots.length,single)
- else apps.title='Paired LIFE - permissions checked by PC'
+ if(!identity.session)throw Error()
  const id=await crypto.subtle.digest('SHA-256',enc.encode(identity.folderId+(identity.session||'')))
- db=await database((slots.length===1?'life-single-store-'+single+'-':'life-suite-v1-')+Array.from(new Uint8Array(id)).join('-'),true)
- const names={"0": "Design", "1": "Chip Block", "10": "Index", "12": "Timeline", "13": "Photo Frame", "14": "Ocean", "17": "Records Calendar", "18": "Roulette", "19": "Elevation", "2": "Courses", "20": "Sheets", "21": "Chat", "22": "Transcript Calendar", "23": "Timestamps", "24": "Music", "26": "Activity", "27": "Day Timeline", "28": "My Day", "29": "Training", "3": "CSV Viewer", "30": "Daily Art", "31": "Fun Fact", "32": "Legs + Core", "33": "Water Tracker", "34": "Whiteboard", "35": "Word of the Day", "36": "Workouts", "4": "Displays", "5": "Docs", "6": "Clone", "7": "File Splitter", "8": "Plans"}
- for(const slot of slots)apps.add(new Option(names[slot]+' ('+slot+')',slot))
- apps.style.maxWidth='100%'
- apps.style.flex='1 0 158px'
- apps.style.order='-1'
- apps.style.flexBasis='100%'
- apps.setAttribute('aria-label','Choose app by name')
- apps.add(new Option('LIFE','11'))
- refreshSignIn();say('Choose an app. Connect for new downloads.')
+ db=await database(('life-single-store-'+single+'-')+Array.from(new Uint8Array(id)).join('-'),true)
+ refreshSignIn();say('Checking this deviceâ€¦')
  addEventListener('online',pump)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden){controls();pump()}})
- try{
-  const book=single==='5'?await lifeTake(identity.key,'docs'):null
-  if(book&&lifeRules.books.includes(await lifeHash(book))){navigate('5',book);return}
-  const last=single
-  if(slots.includes(last))navigate(last)
- }catch{}
+ navigate(single)
 }
 const single=document.body.dataset.start
 async function standaloneIdentity(){
@@ -960,11 +877,6 @@ async function standaloneIdentity(){
   saved.close()
   return existing
  }
- try{
-  const shared=await paired()
-  saved.close()
-  return shared
- }catch{}
  return new Promise(resolve=>{
   say('This app needs its own connection.')
   const panel=host.querySelector('section')
@@ -1026,7 +938,7 @@ async function standaloneIdentity(){
 if('serviceWorker' in navigator)navigator.serviceWorker.register('./service.js').catch(()=>say('Offline installation unavailable.'))
 
 
-startSuite().catch(()=>say('Open this preview from your paired LIFE Home Screen app. Existing data is unchanged.'))
+startApp().catch(()=>say('Unable to open this app. Existing data is unchanged.'))
 
 async function showPaused(target){
  const safe=target.slot==='3'&&await target.store.reviewInitial()
@@ -1151,21 +1063,17 @@ function showFileHistory(next){
 }
 
 ;(()=>{
- if(typeof document==='undefined'||document.body?.dataset?.start!=='33')return
  const bar=document.querySelector('header'),host=document.querySelector('#host')
- if(!bar||!host||!bar.prepend)return
  const style=document.createElement('style')
  style.textContent=`
- body[data-start="33"] header>a,body[data-start="33"] header #apps,body[data-start="33"] #back:disabled{display:none}
- #waterTitle{font-size:17px;flex:1;padding-left:8px}
- body.waterCompact header>:is(#drive,#retry),body.waterCompact>p:is(#status,#edits){display:none}
- body.waterCompact,body.waterCompact header{background:#14191f}
- #waterSync{padding-inline:14px}
+ #appTitle{font-size:16px;flex:1;padding-left:8px}
+ #appSync{padding-inline:14px}
+ body.appCompact header>:is(#drive,#retry),body.appCompact>p:is(#status,#edits){display:none}
  `
  document.head.append(style)
  const title=document.createElement('strong'),toggle=document.createElement('button')
- title.id='waterTitle';title.textContent='Water Tracker'
- toggle.id='waterSync';toggle.setAttribute('aria-controls','drive retry status edits')
+ title.id='appTitle';title.textContent=document.title
+ toggle.id='appSync';toggle.setAttribute('aria-controls','drive retry status edits')
  bar.prepend(title);bar.append(toggle)
  let expanded=false
  function update(){
@@ -1173,7 +1081,7 @@ function showFileHistory(next){
  const message=['status','edits'].map(id=>document.getElementById(id)?.textContent||'').join(' ')
  const warning=/conflict|review|failed|paused|error|could not|unable|both versions/i.test(message)
  const compact=ready&&!expanded&&!warning
- document.body.classList.toggle('waterCompact',compact)
+ document.body.classList.toggle('appCompact',compact)
  toggle.hidden=!ready||warning
  toggle.textContent=compact?(/queued|connect to|offline/i.test(message)?'Sync •':'Sync'):'Close'
  toggle.setAttribute('aria-expanded',String(!compact))
