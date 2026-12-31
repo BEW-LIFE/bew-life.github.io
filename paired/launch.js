@@ -975,7 +975,7 @@ async function startApp(){
  if(!identity.session)throw Error()
  const id=await crypto.subtle.digest('SHA-256',enc.encode(identity.folderId+(identity.session||'')))
  db=await database(('life-single-store-'+single+'-')+Array.from(new Uint8Array(id)).join('-'),true)
- refreshSignIn();say('Checking this deviceâ€¦')
+ refreshSignIn();say('Checking this device...')
  addEventListener('online',pump)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden){controls();pump()}})
  navigate(single)
