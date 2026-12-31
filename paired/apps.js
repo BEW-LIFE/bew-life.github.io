@@ -76,6 +76,9 @@ function mount(host,assets,state,anchor='',file='index.html'){
  .replace(/url\(['"]?([a-z0-9_-]+\.ttf)['"]?\)/gi,(s,f)=>Object.hasOwn(assets,f)?'url('+assets[f]+')':s)
  .replace("location.assign(c.name+'.html')","parent.postMessage({type:'page',file:c.name+'.html'},'*')")
 
+ if(html.includes('name="life-app" content="7"')){
+  html=html.replace("function add(list) { [...list].forEach(f => { if (!files.some(g => g.name === f.name && g.size === f.size)) files.push(f); }); show(); }",retainFiles.toString().replace("function retainFiles(","function add("))
+ }
  const csv=html.includes("sessionStorage.setItem('csvviewer-restore'")&&html.includes('location.reload();')
  if(csv)html=html.replace('location.reload();','window.__suiteReload();')
  const render=(state,temporary)=>{
@@ -101,6 +104,19 @@ function mount(host,assets,state,anchor='',file='index.html'){
  host.replaceChildren(frame)
  return frame
 }
+function retainFiles(list){
+ const used=new Set(files.map(f=>f.name.toLowerCase()))
+ for(const f of list){
+  const dot=f.name.lastIndexOf('.'),stem=dot>0?f.name.slice(0,dot):f.name,ext=dot>0?f.name.slice(dot):''
+  let name=f.name,i=1
+  while(used.has(name.toLowerCase()))name=stem+' ('+(++i)+')'+ext
+  used.add(name.toLowerCase())
+  files.push(name===f.name?f:new File([f],name,{type:f.type,lastModified:f.lastModified}))
+  if(name!==f.name)say('Additional file kept as '+name)
+ }
+ show()
+}
+
 
 'use strict'
 function packageRequest(slot,parts){
