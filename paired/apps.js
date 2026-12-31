@@ -6,7 +6,7 @@ async function openPackage(slot,bytes,key){
  if(pack.slot!==slot||!pack.files['index.html'])throw Error('Package mismatch')
  return pack.files
 }
-function child(assets,initial,anchor){
+function child(assets,initial,anchor,temporary){
  const send=(type,detail={})=>parent.postMessage({type,...detail},'*')
  addEventListener('message',e=>{
   if(e.source!==parent||e.data?.type!=='prepareExit')return
@@ -18,14 +18,41 @@ function child(assets,initial,anchor){
  })
  window.__anchor=anchor
  window.__assets=assets
- const state=new Map(Object.entries(initial))
- const api={
- getItem(k){return state.get(String(k))??null},
- setItem(k,v){k=String(k);v=String(v);if(state.get(k)===v)return;state.set(k,v);send('write',{k,v})},
- removeItem(k){state.delete(String(k));send('write',{k:String(k),v:null})},
- clear(){for(const k of state.keys())api.removeItem(k)},key(i){return [...state.keys()][i]??null},
- get length(){return state.size}}
- Object.defineProperty(window,'localStorage',{value:new Proxy(api,{get:(t,k)=>Reflect.has(t,k)?t[k]:t.getItem(k),set:(t,k,v)=>{api.setItem(k,v);return true},deleteProperty:(t,k)=>{api.removeItem(k);return true}})})
+
+ function storage(initialValues,persistent){
+  const values=new Map(Object.entries(initialValues))
+  const api={
+   getItem(k){return values.get(String(k))??null},
+   setItem(k,v){
+    k=String(k);v=String(v)
+    if(values.get(k)===v)return
+    values.set(k,v)
+    if(persistent)send('write',{k,v})
+   },
+   removeItem(k){
+    k=String(k)
+    if(values.delete(k)&&persistent)send('write',{k,v:null})
+   },
+   clear(){for(const k of values.keys())api.removeItem(k)},
+   key(i){return [...values.keys()][Number(i)>>>0]??null},
+   get length(){return values.size}
+  }
+  const view=new Proxy(Object.create(api),{
+   has:(t,k)=>Reflect.has(t,k)||values.has(k),
+   get:(t,k)=>Reflect.has(t,k)?Reflect.get(t,k):values.get(k),
+   set:(t,k,v)=>{if(typeof k!=='string')return false;api.setItem(k,v);return true},
+   deleteProperty:(t,k)=>{if(typeof k==='string')api.removeItem(k);return true},
+   ownKeys:()=>[...values.keys()],
+   getOwnPropertyDescriptor:(t,k)=>values.has(k)?{value:values.get(k),configurable:true,enumerable:true,writable:true}:undefined,
+   preventExtensions:()=>false,
+   defineProperty:(t,k,d)=>{if(typeof k!=='string'||!Object.hasOwn(d,'value')||!d.configurable)return false;api.setItem(k,d.value);return true}
+  })
+  return {view,snapshot:()=>Object.fromEntries(values)}
+ }
+ const local=storage(initial,true),session=storage(temporary||{},false)
+ Object.defineProperty(window,'localStorage',{value:local.view})
+ Object.defineProperty(window,'sessionStorage',{value:session.view})
+ Object.defineProperty(window,'__suiteReload',{value:()=>send('suiteReload',{state:local.snapshot(),session:session.snapshot()})})
  const original=window.fetch.bind(window)
  window.fetch=async url=>{
   let name=String(url).replace(/^\.\//,'').split(/[?#]/)[0],asset=Object.hasOwn(assets,name)?assets[name]:url
@@ -48,12 +75,29 @@ function mount(host,assets,state,anchor='',file='index.html'){
  .replace(/(<script\b[^>]*?src=["'])([^"']+)(["'])/gi,(s,l,f,r)=>Object.hasOwn(assets,f)?l+assets[f]+r:s)
  .replace(/url\(['"]?([a-z0-9_-]+\.ttf)['"]?\)/gi,(s,f)=>Object.hasOwn(assets,f)?'url('+assets[f]+')':s)
  .replace("location.assign(c.name+'.html')","parent.postMessage({type:'page',file:c.name+'.html'},'*')")
- const values=JSON.stringify([assets,state,anchor]).replaceAll('<','\\u003c')
- const setup='<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+policy+'"><script>('+child.toString()+')(...'+values+')</script>'
+
+ const csv=html.includes("sessionStorage.setItem('csvviewer-restore'")&&html.includes('location.reload();')
+ if(csv)html=html.replace('location.reload();','window.__suiteReload();')
+ const render=(state,temporary)=>{
+  const values=JSON.stringify(JSON.stringify([assets,state,anchor,temporary])).replaceAll('<','\\u003c')
+  const setup='<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+policy+'"><script>('+child.toString()+')(...JSON.parse('+values+'))</script>'
+  return '<!doctype html><html><head>'+setup+html.replace(/^[\s\S]*?<html\b[^>]*>/i,'').replace(/^\s*<head[^>]*>/i,'')
+ }
  const frame=document.createElement('iframe')
  frame.setAttribute('sandbox',assets['index.html']&&file==='index.html'&&html.includes('name="life-app" content="7"')?'allow-scripts allow-downloads':'allow-scripts')
  frame.style='border:0;width:100%;height:100%;display:block'
- frame.srcdoc='<!doctype html><html><head>'+setup+html.replace(/^[\s\S]*?<html\b[^>]*>/i,'').replace(/^\s*<head[^>]*>/i,'')
+
+ host.__suiteReloadCleanup?.()
+ if(csv){
+  const channel=new AbortController()
+  host.__suiteReloadCleanup=()=>channel.abort()
+  const ok=obj=>obj&&typeof obj==='object'&&!Array.isArray(obj)&&Object.values(obj).every(v=>typeof v==='string')
+  addEventListener('message',e=>{
+   if(!frame.isConnected||frame.inert||e.origin!=='null'||e.source!==frame.contentWindow||e.data?.type!=='suiteReload')return
+   if(ok(e.data.state)&&ok(e.data.session))frame.srcdoc=render(e.data.state,e.data.session)
+  },{signal:channel.signal})
+ }
+ frame.srcdoc=render(state,{})
  host.replaceChildren(frame)
  return frame
 }
@@ -408,7 +452,7 @@ async function loadState(db,identity,slot,options={}){
    if(start.conflict)return 'conflict'
    if(start.version&&start.version!==version)throw Error('App version changed')
    const name='suite/'+slot+'/state/'+version
-   let outcome
+   let outcome,windows=false
    const wire=exchange({key,folderId,authorizedFetch:options.authorizedFetch||auth.authorizedFetch,locks,reserveReply:true,
     load:async()=>(await read()).data.job,
     save:job=>lock(async()=>{
@@ -439,7 +483,7 @@ async function loadState(db,identity,slot,options={}){
       d.base=p.revision
      }
      d.job=null
-     outcome=p.status
+     windows=p.target==="windows";outcome=p.status
      await commit(entry)
     })
    })
@@ -454,7 +498,7 @@ async function loadState(db,identity,slot,options={}){
    }
    await wire.refresh()
    const next=await status()
-   return next==='current'&&outcome==='saved'?'saved':next
+   return next==='current'&&windows?'windows':next==='current'&&outcome==='saved'?'saved':next
   })
  }
  return {state,write,step,status}
@@ -508,7 +552,7 @@ async function checkState(){
   let status=await target.store.status()
   if(status!=='conflict'&&status!=='reopen'){
    if(!navigator.onLine||!auth.isConnected()){
-    if(current===target)edits.textContent=(status==='current'?'On device. ':'Changes queued. ')+'Connect to sync with the PC preview.'
+    if(current===target)edits.textContent=(status==='current'?'On device. ':'Changes queued. ')+'Connect to check for PC changes.'
     return
    }
    status=await target.store.step()
@@ -522,7 +566,8 @@ async function checkState(){
    return
   }
   if(status==='conflict'){edits.textContent='Both versions kept. Sync paused for review.';return}
-  edits.textContent=status==='saved'||status==='current'?'Synced with PC preview':status==='pending'?'Changes queued':'Waiting for PC'
+  edits.textContent=status==='windows'?'Synced with Windows':status==='saved'||status==='current'?'Synced with PC preview':status==='pending'?'Changes queued':'Waiting for PC'
+  if(status==='windows')scheduleState(120000)
   if(status==='pending'||status==='waiting for PC')scheduleState(status==='pending'?600:10000)
  }catch{
   if(current===target&&!failed){
