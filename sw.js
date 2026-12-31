@@ -1,6 +1,6 @@
 'use strict';
 const base=new URL(self.registration.scope);
-const cacheName='life-demo:'+base.pathname+'v3-auto1';
+const cacheName='life-demo:'+base.pathname+'v3-auto2';
 const paths=['./auto.html','./auto.webmanifest','./auto.js','./auto-auth.js','./auto-drive.js','./auto-codec.js','./auto-state.js','./','./index.html','./style.css','./app.js','./app.webmanifest','./icon-180.png','./icon-192.png','./icon-512.png'];
 const allowed=new Set(paths.map(path=>new URL(path,base).href));
 self.addEventListener('install',event=>event.waitUntil((async()=>{
@@ -24,3 +24,4 @@ self.addEventListener('fetch',event=>{
   return (await cache.match(r.url))||fetch(r);
  })());
 });
+

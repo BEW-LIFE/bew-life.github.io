@@ -45,5 +45,6 @@ export function createDriveAuth({clientId, env = globalThis}) {
     })
   }
   function takeToken(){if(!isConnected())throw Error();return token}
-  return {connect,disconnect,takeToken}
+  return {connect,disconnect,takeToken,isConnected}
 }
+
