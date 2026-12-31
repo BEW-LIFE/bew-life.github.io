@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; manifest-src 'self'; img-src 'self' data: blob:; worker-src 'self'">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="life-app" content="15"><link rel="apple-touch-icon" href="phone-icon.png"><link rel="manifest" href="phone.webmanifest"><script defer src="phone-touch.js"></script>
+
+<title>Pose reference finder</title>
+<meta name="claude:search" content="A posable figure drawn as a simple skeleton with draggable joints, beside a gallery of your own reference photos ranked by how closely each photo's pose matches the figure. Used for figure drawing and pose study. Also called a pose reference tool, figure posing tool, or pose search, similar to Angle Ref.">
+<style>
+:root{
+  /* Plan: a dark studio table. The figure sits left, matching photos sit right, one warm accent for handles and actions. */
+  --bg:#17171a;
+  --panel:#202026;
+  --well:#131316;
+  --line:#34343d;
+  --ink:#ecebe8;
+  --muted:#9d9ca5;
+  --bone:#c9c6bd;
+  --accent:#e0a458;
+  --display:Georgia,"Times New Roman",serif;
+  --body:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:15px/1.5 var(--body)}
+header{padding:18px 20px;border-bottom:1px solid var(--line)}
+h1{font:600 22px/1.2 var(--display);margin:0;text-wrap:balance}
+.sub{color:var(--muted);margin:4px 0 0;font-size:13px}
+main{display:flex;flex-wrap:wrap;gap:16px;padding:16px 20px;align-items:flex-start}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;min-width:0}
+#figure-panel{flex:1 1 320px;max-width:460px}
+#gallery-panel{flex:2 1 360px}
+#stage{width:100%;height:auto;display:block;background:var(--well);border-radius:6px;touch-action:none;user-select:none}
+.handle{cursor:grab;stroke:#1a1409}
+.handle:focus-visible{outline:none;stroke:var(--ink);stroke-width:3}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:10px}
+button,.btn{font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer}
+button:hover,.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);color:#1a1409;border-color:var(--accent);font-weight:600}
+button:focus-visible,.btn:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+.hint{color:var(--muted);font-size:13px;margin:8px 0 0}
+#count{margin-left:auto;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:12px}
+#grid figure{margin:0;background:var(--well);border:1px solid var(--line);border-radius:6px;overflow:hidden}
+#grid img{display:block;width:100%;height:150px;object-fit:cover}
+#grid figcaption{padding:6px 8px;font-size:12px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;gap:6px}
+#grid figcaption button{font-size:12px;padding:2px 8px}
+.score{color:var(--accent);font-variant-numeric:tabular-nums}
+.empty{color:var(--muted);border:1px dashed var(--line);border-radius:6px;padding:28px 16px;text-align:center;margin-top:12px}
+input[type=file]{display:none}
+@media (max-width:420px){main{padding:12px 16px}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Pose reference finder</h1>
+  <p class="sub">Pose the figure, then see which of your saved photos match that angle.</p>
+</header>
+
+<main>
+  <section class="panel" id="figure-panel" aria-label="Posable figure">
+    <svg id="stage" viewBox="0 0 400 480" role="group" aria-label="Figure. Drag the dots to move limbs."></svg>
+    <div class="row">
+      <button id="reset" type="button">Reset pose</button>
+    </div>
+    <p class="hint">Drag the dots at the end of each limb. Arrow keys work when a dot has focus.</p>
+  </section>
+
+  <section class="panel" id="gallery-panel" aria-label="Reference photos">
+    <div class="row">
+      <label class="btn primary">
+        Add photos
+        <input type="file" id="files" accept="image/*" multiple>
+      </label>
+      <span id="count"></span>
+    </div>
+    <p class="hint">Each photo is tagged with the figure's pose at the moment you add it, so set the pose first. Photos stay in this tab and are cleared when you reload.</p>
+    <div id="grid"></div>
+    <div id="empty" class="empty">No photos yet. Add reference photos you have the rights to, and they will be ranked here by how closely their pose matches the figure.</div>
+  </section>
+</main>
+
+<script>
+const NS = "http://www.w3.org/2000/svg";
+const HIP = { x: 200, y: 300 };
+const BONE_COLOR = getComputedStyle(document.documentElement).getPropertyValue("--bone").trim();
+const ACCENT = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
+
+// rel: for root bones, the absolute angle in degrees (0 = straight down, 180 = straight up).
+// For child bones, the offset from the parent's absolute angle.
+const BONES = [
+  { id: "torso",  from: null,     len: 90, rel: 180,  name: "Torso" },
+  { id: "head",   from: "torso",  len: 34, rel: 0,    name: "Head" },
+  { id: "uarmL",  from: "torso",  len: 60, rel: 20,   name: "Left upper arm" },
+  { id: "farmL",  from: "uarmL",  len: 55, rel: -10,  name: "Left forearm" },
+  { id: "uarmR",  from: "torso",  len: 60, rel: -20,  name: "Right upper arm" },
+  { id: "farmR",  from: "uarmR",  len: 55, rel: 10,   name: "Right forearm" },
+  { id: "thighL", from: null,     len: 85, rel: 175,  name: "Left thigh" },
+  { id: "shinL",  from: "thighL", len: 85, rel: 5,    name: "Left shin" },
+  { id: "thighR", from: null,     len: 85, rel: 185,  name: "Right thigh" },
+  { id: "shinR",  from: "thighR", len: 85, rel: -5,   name: "Right shin" }
+];
+const DEFAULTS = BONES.map(b => ({ ...b }));
+
+const svg = document.getElementById("stage");
+const photos = [];
+let dragId = null;
+
+function el(tag, attrs) {
+  const n = document.createElementNS(NS, tag);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  return n;
+}
+const norm = a => ((a % 360) + 360) % 360;
+const wrap = a => ((((a + 180) % 360) + 360) % 360) - 180;
+
+function solve() {
+  const out = {};
+  for (const b of BONES) {
+    const p = b.from ? out[b.from] : null;
+    const abs = norm((p ? p.abs : 0) + b.rel);
+    const start = p ? p.end : HIP;
+    const r = abs * Math.PI / 180;
+    const end = { x: start.x + b.len * Math.sin(r), y: start.y + b.len * Math.cos(r) };
+    out[b.id] = { start, end, abs };
+  }
+  return out;
+}
+
+function poseNow() {
+  const s = solve();
+  const o = {};
+  for (const b of BONES) o[b.id] = s[b.id].abs;
+  return o;
+}
+
+// Set one bone's absolute angle by changing its relative offset.
+function setAbs(id, want, s) {
+  const b = BONES.find(x => x.id === id);
+  const parentAbs = b.from ? s[b.from].abs : 0;
+  b.rel = wrap(norm(want) - parentAbs);
+}
+
+function draw() {
+  svg.replaceChildren();
+  const s = solve();
+  svg.append(el("line", { x1: 20, y1: 470, x2: 380, y2: 470, stroke: "#34343d", "stroke-width": 2 }));
+  for (const b of BONES) {
+    const n = s[b.id];
+    if (b.id === "head") {
+      svg.append(el("circle", { cx: n.end.x, cy: n.end.y, r: 16, fill: BONE_COLOR }));
+      continue;
+    }
+    svg.append(el("line", {
+      x1: n.start.x, y1: n.start.y, x2: n.end.x, y2: n.end.y,
+      stroke: BONE_COLOR, "stroke-width": b.id === "torso" ? 22 : 12, "stroke-linecap": "round"
+    }));
+  }
+  svg.append(el("circle", { cx: HIP.x, cy: HIP.y, r: 6, fill: BONE_COLOR }));
+  for (const b of BONES) {
+    const n = s[b.id];
+    svg.append(el("circle", {
+      cx: n.end.x, cy: n.end.y, r: 8, fill: ACCENT, "stroke-width": 2,
+      class: "handle", tabindex: 0, role: "slider", "data-id": b.id,
+      "aria-label": `${b.name}, ${Math.round(n.abs)} degrees`,
+      "aria-valuemin": 0, "aria-valuemax": 359, "aria-valuenow": Math.round(n.abs)
+    }));
+  }
+}
+
+function toSvg(e) {
+  const pt = svg.createSVGPoint();
+  pt.x = e.clientX;
+  pt.y = e.clientY;
+  return pt.matrixTransform(svg.getScreenCTM().inverse());
+}
+
+svg.addEventListener("pointerdown", e => {
+  const id = e.target.getAttribute && e.target.getAttribute("data-id");
+  if (!id) return;
+  dragId = id;
+  svg.setPointerCapture(e.pointerId);
+  e.preventDefault();
+});
+svg.addEventListener("pointermove", e => {
+  if (!dragId) return;
+  const p = toSvg(e);
+  const s = solve();
+  const n = s[dragId];
+  setAbs(dragId, Math.atan2(p.x - n.start.x, p.y - n.start.y) * 180 / Math.PI, s);
+  draw();
+});
+function endDrag() {
+  if (!dragId) return;
+  dragId = null;
+  renderGallery();
+}
+svg.addEventListener("pointerup", endDrag);
+svg.addEventListener("pointercancel", endDrag);
+
+svg.addEventListener("keydown", e => {
+  const id = e.target.getAttribute && e.target.getAttribute("data-id");
+  if (!id) return;
+  const step = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  const s = solve();
+  setAbs(id, s[id].abs + step, s);
+  draw();
+  renderGallery();
+  svg.querySelector(`[data-id="${id}"]`)?.focus();
+});
+
+document.getElementById("reset").addEventListener("click", () => {
+  BONES.forEach((b, i) => { b.rel = DEFAULTS[i].rel; });
+  draw();
+  renderGallery();
+});
+
+// Average degrees off across all bones, using the shortest way round each angle.
+function score(a, b) {
+  let total = 0;
+  for (const bone of BONES) total += Math.abs(wrap(a[bone.id] - b[bone.id]));
+  return total / BONES.length;
+}
+
+function renderGallery() {
+  const cur = poseNow();
+  const grid = document.getElementById("grid");
+  grid.replaceChildren();
+  const ranked = photos
+    .map(p => ({ p, d: score(cur, p.pose) }))
+    .sort((x, y) => x.d - y.d);
+
+  for (const { p, d } of ranked) {
+    const fig = document.createElement("figure");
+    const img = document.createElement("img");
+    img.src = p.url;
+    img.alt = p.name;
+    img.title = p.name;
+    const cap = document.createElement("figcaption");
+    const sc = document.createElement("span");
+    sc.className = "score";
+    sc.textContent = `${Math.round(d)}° off`;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.textContent = "Remove";
+    rm.addEventListener("click", () => {
+      const i = photos.indexOf(p);
+      if (i >= 0) photos.splice(i, 1);
+      URL.revokeObjectURL(p.url);
+      renderGallery();
+    });
+    cap.append(sc, rm);
+    fig.append(img, cap);
+    grid.append(fig);
+  }
+
+  document.getElementById("count").textContent =
+    photos.length ? `${photos.length} photo${photos.length === 1 ? "" : "s"}` : "";
+  document.getElementById("empty").hidden = photos.length > 0;
+}
+
+document.getElementById("files").addEventListener("change", e => {
+  const pose = poseNow();
+  for (const f of e.target.files) {
+    if (!f.type.startsWith("image/")) continue;
+    photos.push({ url: URL.createObjectURL(f), name: f.name, pose });
+  }
+  e.target.value = "";
+  renderGallery();
+});
+
+draw();
+renderGallery();
+</script>
+</body>
+</html>
+<script defer src="offline.js"></script>
