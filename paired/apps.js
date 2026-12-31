@@ -716,7 +716,11 @@ async function pump(){
   if(!await flush()){say('Keep this screen open. Could not confirm edits.');return}
   const next={slot,anchor,file,assets}
   if(assets){
-   next.store=await loadState(db,identity,slot)
+   next.store=await navigator.locks.request('suite-sync-'+slot,async()=>{
+    resumeQueue.invalidate(slot)
+    return loadState(db,identity,slot)
+   })
+   if(target!==pending){if(current?.frame)current.frame.inert=false;return}
    next.frame=mount(host,assets,next.store.state,anchor,file)
    say('Opened from this device')
   }else{
@@ -841,6 +845,7 @@ function suiteQueue({slots,active,available,installed,open,pullable=()=>false,no
    }
   }finally{busy=false}
  }
+ tick.invalidate=slot=>due.delete(slot)
  return tick
 }
 function watchQueue(){
@@ -865,6 +870,7 @@ function watchQueue(){
  addEventListener('online',schedule)
  document.addEventListener('visibilitychange',schedule)
  schedule()
+ schedule.invalidate=tick.invalidate
  return schedule
 }
 
