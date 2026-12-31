@@ -475,10 +475,11 @@ async function loadState(db,identity,slot,options={}){
    const entry=await read(),d=entry.data
    if(!equal(state,d.state))throw Error('Reopen app before editing')
    if(v===null)delete d.state[k];else d.state[k]=v
-   if(equal(state,d.state))return
+   if(equal(state,d.state))return false
    if(shared(k)){d.generation++;d.dirty=true}
    await commit(entry)
    if(v===null)delete state[k];else state[k]=v
+   return shared(k)
   })
  }
  async function step(){
@@ -617,7 +618,7 @@ async function checkState(){
  try{
   await writes
   if(failed||target!==current)return
-  let status=await target.store.status()
+  const editSeq=target.editSeq;let status=await target.store.status()
   if(status!=='conflict'&&status!=='reopen'){
    if(!navigator.onLine||!auth.isConnected()){
     if(current===target)edits.textContent=(status==='current'?'On device. ':'Changes queued. ')+'Connect to check for PC changes.'
@@ -626,6 +627,8 @@ async function checkState(){
    status=await target.store.step()
   }
   if(current!==target)return
+  if(failed)return
+  if(target.editSeq!==editSeq&&status!=='conflict'){scheduleState();return}
   if(status==='reopen'){
    target.frame.inert=true
    edits.textContent='PC changes received. Reopening…'
@@ -742,12 +745,12 @@ async function pump(){
 addEventListener('message',e=>{
  const m=e.data
  if(!current?.frame||e.source!==current.frame.contentWindow||e.origin!=='null'||!m||failed)return
- if(m.type==='fault'){say('Some controls could not load.');return}
+ if(m.type==='fault'){say('Control warning: '+(['Resource','SecurityError','QuotaExceededError','TypeError','ReferenceError','SyntaxError','NotAllowedError'].includes(m.name)?m.name:'Script')+(Number.isSafeInteger(m.line)&&m.line>0?' at line '+m.line:''));return}
  if(m.type==='write'&&typeof m.k==='string'&&(m.v===null||typeof m.v==='string')){
   const target=current,store=target.store
-  if(!target.paused)edits.textContent='Saving locally…'
-  writes=writes.then(async()=>{if(!failed)await store.write(m.k,m.v)}).then(()=>{
-   if(!failed&&current===target&&!target.paused){edits.textContent='Saved locally';scheduleState()}
+
+  writes=writes.then(async()=>{if(!failed)return store.write(m.k,m.v)}).then(changed=>{
+   if(changed&&!failed&&current===target&&!target.paused){target.editSeq=(target.editSeq||0)+1;edits.textContent='Changes queued for PC';scheduleState()}
   }).catch(()=>{failed=true;controls();edits.textContent='Save failed or conflicted. Keep this screen open.'})
   return
  }
