@@ -337,10 +337,17 @@ async function boot(){
  #cr .workspace{flex-direction:column}#crlist{width:100%;max-height:22vh;flex-shrink:0}#cr .tools{max-height:24vh;overflow:auto}#cr .tools>*{max-width:100%}#cr .stream{padding:6px}#cr .entry{padding:10px}#cr .top{padding:8px}#cr .top strong{font-size:16px}#cr{height:96dvh}input{font-size:16px}}
  `;document.head.append(style)
  let frame=document.createElement('div');frame.id='frame';frame.append(...html.body.children)
- document.body.innerHTML='<div id=strip><button id=menu>☰ LIFE</button><button hidden id=reopen>Update ready · reopen</button><button id=ss></button></div><dialog id=panel></dialog>'
+ document.body.innerHTML='<div id=strip><button id=menu>☰ LIFE</button><button id=suite type=button>Apps</button><button hidden id=reopen>Update ready · reopen</button><button id=ss></button></div><dialog id=panel></dialog>'
  document.body.append(frame)
  $('#menu').onclick=()=>document.body.classList.toggle('menu')
  $('nav').addEventListener('click',e=>{if(e.target.closest('button'))document.body.classList.remove('menu')})
+ $('#suite').onclick=async()=>{
+  if(!window.lifeView||window.lifeView.editingKey()||failed||writing||waiting){
+   $('#suite').textContent='Finish edits or retry';setTimeout(()=>{$('#suite').textContent='Apps'},2000);return
+  }
+  await queue
+  if(!failed&&!writing&&!waiting&&!window.lifeView.editingKey())location.assign('./apps.html')
+ }
  $('#reopen').onclick=()=>{if(!window.lifeView.editingKey()&&!failed&&!writing)queue.then(()=>{if(!failed)location.reload()})}
  window.loadArchive=async t=>{try{await script(await asset('records-data.js'));t.onload()}catch{t.onerror()}}
  await script(await asset('library.js'))

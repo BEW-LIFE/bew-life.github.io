@@ -1,5 +1,5 @@
-const cache='life-paired-shell-v1'
-const urls=['./','./index.html','./life.js','./life.webmanifest','../icon-180.png','../icon-192.png','../icon-512.png'].map(s=>new URL(s,self.registration.scope).href)
+const cache='life-paired-shell-b6ef522bf8e464'
+const urls=['./','./index.html','./life.js','./apps.html','./apps.js','./life.webmanifest','../icon-180.png','../icon-192.png','../icon-512.png'].map(s=>new URL(s,self.registration.scope).href)
 self.addEventListener('install',e=>e.waitUntil(caches.open(cache).then(c=>c.addAll(urls))))
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))
 self.addEventListener('fetch',e=>{

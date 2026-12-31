@@ -1,0 +1,513 @@
+'use strict';
+const enc=new TextEncoder(),dec=new TextDecoder()
+async function openPackage(slot,bytes,key){
+ const compressed=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12),additionalData:enc.encode('suite-v1/'+slot)},key,bytes.slice(12))
+ const pack=await new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+ if(pack.slot!==slot||!pack.files['index.html'])throw Error('Package mismatch')
+ return pack.files
+}
+function child(assets,initial,anchor){
+ const send=(type,detail={})=>parent.postMessage({type,...detail},'*')
+ addEventListener('message',e=>{
+  if(e.source!==parent||e.data?.type!=='prepareExit')return
+  try{
+   document.activeElement?.blur()
+   if(typeof window.flushDraft==='function'&&window.flushDraft()===false)throw Error()
+   send('exitReady',{seq:e.data.seq,ok:true})
+  }catch{send('exitReady',{seq:e.data.seq,ok:false})}
+ })
+ window.__anchor=anchor
+ window.__assets=assets
+ const state=new Map(Object.entries(initial))
+ const api={
+ getItem(k){return state.get(String(k))??null},
+ setItem(k,v){k=String(k);v=String(v);if(state.get(k)===v)return;state.set(k,v);send('write',{k,v})},
+ removeItem(k){state.delete(String(k));send('write',{k:String(k),v:null})},
+ clear(){for(const k of state.keys())api.removeItem(k)},key(i){return [...state.keys()][i]??null},
+ get length(){return state.size}}
+ Object.defineProperty(window,'localStorage',{value:new Proxy(api,{get:(t,k)=>Reflect.has(t,k)?t[k]:t.getItem(k),set:(t,k,v)=>{api.setItem(k,v);return true},deleteProperty:(t,k)=>{api.removeItem(k);return true}})})
+ const original=window.fetch.bind(window)
+ window.fetch=async url=>{
+  let name=String(url).replace(/^\.\//,'').split(/[?#]/)[0],asset=Object.hasOwn(assets,name)?assets[name]:url
+  if(typeof asset!=='string'||!asset.startsWith('data:'))throw Error('External request unavailable')
+  return original(asset)
+ }
+ addEventListener('error',e=>send('fault',{name:e.error?.name||'Resource',line:e.lineno}),true)
+ addEventListener('unhandledrejection',e=>send('fault',{name:e.reason?.name||'Rejected'}))
+ addEventListener('click',e=>{let a=e.target.closest?.('a[href]');if(!a)return;let href=a.getAttribute('href');if(href.startsWith('#'))return;e.preventDefault();if(Object.hasOwn(assets,href)&&href.endsWith('.html'))send('page',{file:href})},true)
+ addEventListener('load',()=>send('loaded',{nodes:document.body?.childElementCount||0,controls:document.querySelectorAll('button,input,canvas,svg,a').length,overflow:document.documentElement.scrollWidth-innerWidth}))
+}
+function mount(host,assets,state,anchor='',file='index.html'){
+ if(!Object.hasOwn(assets,file)||!file.endsWith('.html'))throw Error('Missing screen')
+ let html=dec.decode(Uint8Array.from(atob(assets[file].split(',')[1]),c=>c.charCodeAt(0)))
+ const policy="default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; frame-src about:; connect-src data:; base-uri 'none'; form-action 'none'; object-src 'none'"
+ const headEnd=html.search(/<\/head>|<body\b/i)
+ const first=headEnd<0?html.length:headEnd
+ html=html.slice(0,first).replace(/<meta\b[^>]*http-equiv=["']Content-Security-Policy["'][^>]*>/gi,'').replace(/<link\b[^>]*>/gi,'')+html.slice(first)
+ html=html.replace(/<script[^>]+src=["']offline\.js["'][^>]*><\/script>/gi,'')
+ .replace(/(<script\b[^>]*?src=["'])([^"']+)(["'])/gi,(s,l,f,r)=>Object.hasOwn(assets,f)?l+assets[f]+r:s)
+ .replace(/url\(['"]?([a-z0-9_-]+\.ttf)['"]?\)/gi,(s,f)=>Object.hasOwn(assets,f)?'url('+assets[f]+')':s)
+ .replace("location.assign(c.name+'.html')","parent.postMessage({type:'page',file:c.name+'.html'},'*')")
+ const values=JSON.stringify([assets,state,anchor]).replaceAll('<','\\u003c')
+ const setup='<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+policy+'"><script>('+child.toString()+')(...'+values+')</script>'
+ const frame=document.createElement('iframe')
+ frame.setAttribute('sandbox',assets['index.html']&&file==='index.html'&&html.includes('name="life-app" content="7"')?'allow-scripts allow-downloads':'allow-scripts')
+ frame.style='border:0;width:100%;height:100%;display:block'
+ frame.srcdoc='<!doctype html><html><head>'+setup+html.replace(/^[\s\S]*?<html\b[^>]*>/i,'').replace(/^\s*<head[^>]*>/i,'')
+ host.replaceChildren(frame)
+ return frame
+}
+
+'use strict'
+function packageRequest(slot,parts){
+ if(!/^(?:[0-9]|[12][0-9]|3[0-6])$/.test(slot)||['9','11','15','16','25'].includes(slot))throw Error('Unknown app')
+ const i=parts.length
+ if(i>9||i&&parts[0].slot!==slot||i&&i>=parts[0].count)throw Error('Invalid request')
+ return {known:{['suite/'+slot+'/'+i]:i?parts[0].version:''},changes:[]}
+}
+async function acceptPart(slot,parts,result){
+ packageRequest(slot,parts)
+ const p=result.package,first=parts[0]||p
+ if(!p||p.slot!==slot||p.part!==parts.length||!Number.isInteger(p.count)||p.count<1||p.count>10||p.count!==first.count||p.version!==first.version||p.digest!==first.digest||![p.digest,p.version].every(s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)))throw Error('Wrong package')
+ const bytes=Uint8Array.from(atob(p.body),c=>c.charCodeAt(0))
+ if(!bytes.length||bytes.length>4194304||p.part+1<p.count&&bytes.length!==4194304)throw Error('Invalid chunk')
+ const next=[...parts,{slot,version:p.version,digest:p.digest,count:p.count,bytes}]
+ if(next.length!==p.count)return {parts:next}
+ const raw=await new Blob(next.map(x=>x.bytes)).arrayBuffer()
+ const id=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),x=>x.toString(16).padStart(2,'0')).join('')
+ if(id!==p.digest)throw Error('Transfer failed integrity check')
+ const pack=await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('gzip'))).json()
+ if(pack.slot!==slot||typeof pack.files?.['index.html']!=='string')throw Error('Wrong app')
+ return {parts:[],files:pack.files}
+}
+
+// Persist only authenticated ciphertext. Replace a previous installation only after all chunks verify.
+function installChannel({slot,key,folderId,authorizedFetch,read,commit,locks=navigator.locks}){
+ packageRequest(slot,[])
+ const tag=enc.encode('suite-local-v1/'+folderId+'/'+slot)
+ const protect=async data=>{
+  const iv=crypto.getRandomValues(new Uint8Array(12))
+  const bytes=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:tag},key,enc.encode(JSON.stringify(data)))
+  return {iv,bytes}
+ }
+ const unpack=async data=>JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:data.iv,additionalData:tag},key,data.bytes)))
+ async function recover(list){
+  let value={parts:[]}
+  for(const item of list){
+   if(value.files)throw Error('Extra chunk')
+   value=await acceptPart(slot,value.parts,await unpack(item))
+  }
+  return value
+ }
+ const wire=exchange({key,folderId,authorizedFetch,reserveReply:true,locks,
+  load:async()=>(await read()).job,
+  save:async job=>{const prev=await read();if(prev.job&&prev.job.id!==job.id)throw Error('Busy');await commit(prev,{...prev,job})},
+  apply:async(result,job)=>{
+   const before=await read()
+   if(before.job?.id!==job.id)throw Error('Wrong job')
+   const list=[...(before.waiting||[]),await protect(result)]
+   const next=await recover(list)
+   if(next.files)await commit(before,{job:null,waiting:[],installed:list})
+   else await commit(before,{...before,job:null,waiting:list})
+  }})
+ return {
+  open:async()=>{const x=await recover((await read()).installed||[]);if(!x.files)throw Error('Not installed');return x.files},
+  restartDownload:()=>locks.request('suite-download-'+slot,async()=>{
+   const before=await read()
+   await commit(before,{installed:before.installed||null,job:null,waiting:[],updating:true})
+  }),
+  step:()=>locks.request('suite-download-'+slot,async()=>{
+   const snapshot=await read()
+   if(snapshot.installed&&!snapshot.updating&&!snapshot.job&&!snapshot.waiting?.length)return 'installed'
+   if(!snapshot.job){
+    const x=await recover(snapshot.waiting||[])
+    await wire.queue(packageRequest(slot,x.parts))
+   }
+   const status=await wire.refresh()
+   const after=await read();return after.installed&&!after.updating?'installed':status
+  })
+ }
+}
+function durableSlot(db,slot){
+ const name='p'+slot
+ return {
+  read:()=>new Promise((ok,no)=>{
+   const q=db.transaction('packages').objectStore('packages').get(name)
+   q.onsuccess=()=>ok(q.result||{revision:0});q.onerror=()=>no(q.error)
+  }),
+  commit:(before,next)=>new Promise((ok,no)=>{
+   const tx=db.transaction('packages','readwrite'),s=tx.objectStore('packages'),q=s.get(name)
+   tx.onabort=()=>no(tx.error||Error('Concurrent edit'));tx.oncomplete=()=>ok()
+   q.onsuccess=()=>{
+    if((q.result?.revision||0)!==before.revision){tx.abort();return}
+    s.put({...next,revision:before.revision+1},name)
+   }
+  })
+ }
+}
+
+const {exchange}=(()=>{
+const base='https://www.googleapis.com/drive/v3/files'
+const upload='https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id'
+const utf=new TextEncoder(), safe=s=>typeof s==='string'&&/^[\w-]+$/.test(s)
+const hash=async b=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),v=>v.toString(16).padStart(2,'0')).join('')
+async function seal(key,req){
+ const iv=crypto.getRandomValues(new Uint8Array(12)),tag=utf.encode('LIFEREQ1')
+ const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:tag},key,utf.encode(JSON.stringify(req)))
+ return new Uint8Array(await new Blob([tag,iv,encrypted]).arrayBuffer())
+}
+async function openReply(key,bytes,job){
+ const tag=utf.encode('LIFERES1')
+ if(bytes.length>33554432||!tag.every((v,i)=>bytes[i]===v))throw Error('Invalid reply')
+ const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(8,20),additionalData:tag},key,bytes.slice(20))
+ const r=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(raw))
+ if(r.id!==job.id||r.request_sha256!==await hash(job.bytes)||r.busy!==false||!Array.isArray(r.updates)||!Array.isArray(r.conflicts))throw Error('Unconfirmed reply')
+ return r
+}
+// Contract: single writer under a Web Lock. save resolves only after a durable commit.
+// apply must merge against current drafts, retain conflicts, and clear the job atomically.
+function exchange({key,folderId,authorizedFetch,load,save,apply,reserveReply=false,locks=navigator.locks}){
+ if(!safe(folderId)||key.extractable)throw Error('Pairing required')
+ const locked=fn=>locks.request('life-drive-exchange',fn)
+ const get=async url=>{
+   const r=await authorizedFetch(url,{cache:'no-store',signal:AbortSignal.timeout(30000)})
+   if(!r.ok)throw Error('Drive unavailable '+r.status)
+   return r
+ }
+ const queue=payload=>locked(async()=>{
+   if(await load())throw Error('Keep newer drafts until previous reply arrives')
+   const id=crypto.randomUUID(),bytes=await seal(key,{id,payload})
+   if(bytes.length>33554432)throw Error('Request too large')
+   await save({id,bytes,folderId})
+   return id
+ })
+ const refresh=()=>locked(async()=>{
+   let job=await load()
+   if(!job)return 'idle'
+   if(job.folderId!==folderId||!safe(job.id))throw Error('Wrong folder or request')
+   async function send(field,saved,suffix,content){
+   if(!job[field]){
+     const {ids}=await (await get(base+'/generateIds?count=1&space=drive')).json()
+     if(!safe(ids?.[0]))throw Error('No upload ID')
+     job={...job,[field]:ids[0]};await save(job)
+   }
+   if(!safe(job[field]))throw Error('Invalid upload ID')
+   if(!job[saved]){
+     const boundary='life'+crypto.randomUUID()
+     const meta=JSON.stringify({id:job[field],parents:[folderId],name:job.id+suffix})
+     const body=new Blob(['--'+boundary+'\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n',meta,'\r\n--'+boundary+'\r\nContent-Type: application/octet-stream\r\n\r\n',content,'\r\n--'+boundary+'--\r\n'],{type:'multipart/related; boundary='+boundary})
+     const res=await authorizedFetch(upload,{method:'POST',body,signal:AbortSignal.timeout(60000)})
+     if(res.status===409){
+       const params=new URLSearchParams({q:"'"+folderId+"' in parents and trashed = false",fields:'nextPageToken,incompleteSearch,files(id,name,parents,trashed)',spaces:'drive',pageSize:'1000'})
+       let found=false
+       const seen=new Set()
+       while(!found){
+         const page=await (await get(base+'?'+params)).json()
+         if(page.incompleteSearch||!Array.isArray(page.files))throw Error('Incomplete folder listing')
+         found=page.files.some(f=>f.id===job[field]&&f.trashed===false&&f.parents?.includes(folderId)&&f.name===job.id+suffix)
+         if(found)break
+         if(!page.nextPageToken||seen.has(page.nextPageToken))throw Error('Missing or moved request')
+         seen.add(page.nextPageToken);params.set('pageToken',page.nextPageToken)
+       }
+       const prior=await (await get(base+'/'+job[field]+'?alt=media')).arrayBuffer()
+       if(await hash(prior)!==await hash(content))throw Error('Upload conflict')
+     }else if(!res.ok||(await res.json()).id!==job[field])throw Error('Upload unconfirmed')
+     job={...job,[saved]:true};await save(job)
+   }
+   }
+   const pending=utf.encode('WAIT:'+job.id)
+   if(reserveReply&&!job.sent)await send('replyId','reserved','.lifereply',pending)
+   await send('remote','sent','.liferequest',job.bytes)
+   const q="'"+folderId+"' in parents and trashed = false and name = '"+job.id+".lifereply'"
+   const list=await (await get(base+'?'+new URLSearchParams({q,fields:'nextPageToken,incompleteSearch,files(id,name,parents,trashed)',spaces:'drive'}))).json()
+   if(list.nextPageToken||list.incompleteSearch||!Array.isArray(list.files)||list.files.length>1)throw Error('Ambiguous reply')
+   if(!list.files.length)return 'waiting for PC'
+   const f=list.files[0]
+   if((job.replyId&&f.id!==job.replyId)||!safe(f.id)||f.trashed!==false||!f.parents?.includes(folderId)||f.name!==job.id+'.lifereply')throw Error('Unexpected reply')
+   const bytes=new Uint8Array(await (await get(base+'/'+f.id+'?alt=media')).arrayBuffer())
+   if(bytes.length===pending.length&&pending.every((v,i)=>v===bytes[i]))return 'waiting for PC'
+   await apply(await openReply(key,bytes,job),job,bytes)
+   return 'reply processed'
+ })
+ return {queue,refresh}
+}
+
+return {exchange}})();
+const {createDriveAuth}=(()=>{
+const scope = 'https://www.googleapis.com/auth/drive.file'
+
+// Load https://accounts.google.com/gsi/client separately. Call connect from a click.
+function createDriveAuth({clientId, env = globalThis}) {
+  if (typeof clientId !== 'string' || !/^\d+-[\w-]+\.apps\.googleusercontent\.com$/.test(clientId))
+    throw new Error('Invalid Google web client ID')
+  let token, expires, cancel
+  function disconnect() {
+    token = expires = undefined
+    cancel?.()
+  }
+  function isConnected() {
+    if (token && Date.now() < expires) return true
+    token = expires = undefined
+    return false
+  }
+  function connect() {
+    return new Promise((resolve,reject) => {
+      if (!env.isSecureContext || !env.navigator?.userActivation?.isActive)
+        return reject(new Error('Tap Connect in a secure browser'))
+      disconnect()
+      let done = false
+      const timeout = setTimeout(() => finish(), 120000)
+      function finish(result) {
+        if (done) return
+        done = true
+        clearTimeout(timeout)
+        cancel = undefined
+        const ttl = Number(result?.expires_in)
+        if (!result || result.error || result.scope?.trim?.() !== scope ||
+            typeof result.access_token !== 'string' || !/^[A-Za-z0-9._~+\/=-]+$/.test(result.access_token) ||
+            !Number.isFinite(ttl) || ttl <= 30)
+          return reject(new Error('Drive authorization unavailable'))
+        token = result.access_token
+        expires = Date.now() + (Math.min(ttl,3600)-30)*1000
+        resolve()
+      }
+      cancel = () => finish()
+      try {
+        env.google.accounts.oauth2.initTokenClient({
+          client_id:clientId, scope, include_granted_scopes:false,
+          callback:finish, error_callback:cancel
+        }).requestAccessToken({prompt:'select_account'})
+      } catch { finish() }
+    })
+  }
+  async function authorizedFetch(input, {signal,body,method='GET'}={}) {
+    const url = new URL(input)
+    const keys = [...url.searchParams.keys()]
+    const list = url.pathname === '/drive/v3/files' &&
+      keys.every(k => ['q','fields','pageSize','spaces','pageToken'].includes(k)) &&
+      (/^'[\w-]+' in parents and trashed = false(?: and name = '(?:[\w-]+\.lifereply|life-(?:pair|library)\.bin)')?$/.test(url.searchParams.get('q')) ||
+       url.searchParams.get('q')==="'root' in parents and trashed = false and name = 'LIFE Sync' and mimeType = 'application/vnd.google-apps.folder'")
+    const media = /^\/drive\/v3\/files\/[\w-]+$/.test(url.pathname) && url.search === '?alt=media'
+    const generate = url.pathname === '/drive/v3/files/generateIds' && url.search === '?count=1&space=drive'
+    const upload = url.pathname === '/upload/drive/v3/files' && url.search === '?uploadType=multipart&fields=id' &&
+      method === 'POST' && body instanceof Blob && /^multipart\/related; boundary=[\w-]{1,70}$/.test(body.type)
+    const read = method === 'GET' && body === undefined && (list || media || generate)
+    if (url.origin !== 'https://www.googleapis.com' || url.username || url.password || url.hash ||
+        keys.length !== new Set(keys).size || !(read || upload))
+      throw new Error('Unsupported Drive request')
+    if (!isConnected()) return new Response(null,{status:401})
+    const current = token
+    const response = await env.fetch(url.href, {
+      method, body, signal, redirect:'error', credentials:'omit', cache:'no-store',
+      referrerPolicy:'no-referrer', headers:{Authorization:'Bearer ' + current}
+    })
+    if (token !== current || !isConnected()) return new Response(null,{status:401})
+    if (response.status === 401) disconnect()
+    return response
+  }
+  return {connect,disconnect,authorizedFetch,isConnected}
+}
+
+return {createDriveAuth}})();
+
+const auth=createDriveAuth({clientId:'864870917649-c434hham1e8egakuv26jbij1jvae0rel.apps.googleusercontent.com'})
+const byId=id=>document.getElementById(id)
+const host=byId('host'),apps=byId('apps'),drive=byId('drive'),retry=byId('retry'),back=byId('back'),edits=byId('edits')
+const say=text=>byId('status').textContent=text
+const slots=Array.from({length:37},(_,i)=>String(i)).filter(s=>!['9','11','15','16','25'].includes(s))
+function database(name,create){
+ return new Promise((ok,no)=>{
+  const q=indexedDB.open(name)
+  q.onupgradeneeded=()=>{if(create)q.result.createObjectStore('packages');else q.transaction.abort()}
+  q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);q.onblocked=()=>no(Error('Unavailable'))
+ })
+}
+async function paired(){
+ const life=await database('life-paired-v1',false)
+ try{
+  const read=k=>new Promise((ok,no)=>{
+   const r=life.transaction('life','readonly').objectStore('life').get(k)
+   r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)
+  })
+  const {key,folderId}=await read('identity')
+  if(!key||key.extractable||key.algorithm.name!=='AES-GCM'||typeof folderId!=='string'||!/^[\w-]+$/.test(folderId))throw Error('Pair first')
+  const m=await read('manifest')
+  const manifest=JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:m.iv,additionalData:enc.encode('manifest')},key,m.body)))
+  if(!manifest||Object.keys(manifest).length!==7)throw Error('Incomplete pairing')
+  return {key,folderId}
+ }finally{life.close()}
+}
+async function loadState(db,identity,slot){
+ const io=durableSlot(db,'state-'+slot)
+ const ad=enc.encode('suite-state-v1/'+identity.folderId+'/'+slot)
+ const cipher=iv=>({name:'AES-GCM',iv,additionalData:ad})
+ let previous=await io.read()
+ const state=Object.assign(Object.create(null),previous.body?JSON.parse(dec.decode(await crypto.subtle.decrypt(cipher(previous.iv),identity.key,previous.body))):{})
+ return {state,async write(k,v){
+  if(v===null)delete state[k];else state[k]=v
+  const iv=crypto.getRandomValues(new Uint8Array(12))
+  const body=await crypto.subtle.encrypt(cipher(iv),identity.key,enc.encode(JSON.stringify(state)))
+  await io.commit(previous,{iv,body})
+  previous={revision:previous.revision+1}
+ }}
+}
+function allowed(current,m,assets){
+ if(!m||typeof m!=='object'||m.anchor!==undefined&&(typeof m.anchor!=='string'||m.anchor.length>512))return false
+ if(m.type==='page')return ['uber.html','door.html','Biology.html','Foundations.html','Math.html','index.html'].includes(m.file)&&Object.hasOwn(assets,m.file)
+ const routes={'3':['10','20'],'10':['3','10','20'],'20':['3','10'],'17':['5','11'],'34':['11']}
+ if(m.type!=='open-app'||!routes[current]?.includes(m.slot))return false
+ if(m.slot==='5')return typeof m.anchor==='string'&&/^[a-zA-Z0-9_-]{22}$/.test(m.anchor)
+ if(m.slot==='11')return !m.anchor||/^[0-9a-f]{8}-[0-9a-f]{4}$/.test(m.anchor)
+ return true
+}
+let db,identity,current=null,pending=null,working=false,writes=Promise.resolve(),failed=false,trail=[],timer,exiting=false
+function controls(){
+ apps.disabled=!db||exiting||failed
+ back.disabled=exiting||failed||!current&& !pending||!pending&&!trail.length
+ retry.disabled=!pending||working||failed
+ drive.disabled=!db||auth.isConnected()||failed
+ drive.textContent=auth.isConnected()?'Connected':'Connect'
+}
+function navigate(slot,anchor='',file='index.html',returning=false){
+ if(exiting||failed||!slots.includes(slot)&&slot!=='11')return
+ pending={slot,anchor,file,returning}
+ try{sessionStorage.setItem('suite-last',slot)}catch{}
+ apps.value=slot
+ pump()
+}
+async function flush(){
+ const f=current?.frame
+ if(!f)return true
+ f.inert=true
+ const result=await new Promise(ok=>{
+  const seq=crypto.randomUUID()
+  function finish(v){clearTimeout(t);removeEventListener('message',ack);ok(v)}
+  function ack(e){if(e.source===f.contentWindow&&e.origin==='null'&&e.data?.type==='exitReady'&&e.data.seq===seq)finish(e.data.ok===true)}
+  const t=setTimeout(()=>finish(false),5000)
+  addEventListener('message',ack)
+  f.contentWindow.postMessage({type:'prepareExit',seq},'*')
+ })
+ await writes
+ if(!result||failed){f.inert=false;return false}
+ return true
+}
+async function pump(){
+ clearTimeout(timer)
+ if(!pending||working||failed||document.hidden)return
+ working=true;controls()
+ const target=pending,{slot,anchor,file}=target
+ try{
+  let assets=null
+  if(slot!=='11'){
+   const io=durableSlot(db,slot)
+   const channel=installChannel({...identity,slot,...io,authorizedFetch:auth.authorizedFetch})
+   const x=await io.read()
+   if(target!==pending)return
+   if(!x.installed){
+    if(!navigator.onLine){say('Offline. Waiting for a connection.');return}
+    if(!auth.isConnected()){say('Tap Connect to download this app.');return}
+    say('Requesting encrypted app from PC…')
+    const result=await channel.step()
+    if(target!==pending)return
+    if(result!=='installed'){
+     if(target===pending){
+      say('Waiting for PC · '+((await io.read()).waiting||[]).length+' parts verified')
+      timer=setTimeout(pump,result==='waiting for PC'?10000:500)
+     }
+     return
+    }
+   }
+   assets=await channel.open()
+   if(!Object.hasOwn(assets,file))throw Error('Missing page')
+  }
+  if(target!==pending)return
+  exiting=true;controls()
+  if(!await flush()){say('Keep this screen open. Could not confirm edits.');return}
+  const next={slot,anchor,file,assets}
+  if(assets){
+   next.store=await loadState(db,identity,slot)
+   next.frame=mount(host,assets,next.store.state,anchor,file)
+   say('Opened from this device')
+  }else{
+   const pane=document.createElement('section')
+   pane.innerHTML='<h1>LIFE</h1><p>Use Back to return to the preview. The archived tab has no verified local destination.</p><br><a href="../paired/">Open LIFE home</a>'
+   host.replaceChildren(pane);say('LIFE home')
+  }
+  if(target.returning)trail.pop()
+  else if(current&&!(current.slot==='10'&&slot==='10'&&current.file==='index.html'&&anchor&&anchor===current.anchor&&((file==='uber.html'&&anchor.startsWith('uber:'))||(file==='door.html'&&anchor.startsWith('door:')))))trail.push([current.slot,current.anchor,current.file])
+  current=next;pending=null
+  if(assets&&apps.options){
+   const match=dec.decode(Uint8Array.from(atob(assets['index.html'].split(',')[1].slice(0,8192)),c=>c.charCodeAt(0))).match(/<title>([^<]{1,100})<\/title>/i)
+   const option=[...apps.options].find(x=>x.value===slot)
+   if(option&&match)option.textContent=slot+' · '+match[1]
+  }
+  edits.textContent='Edits stay on this device. No PC edit sync.'
+  try{sessionStorage.setItem('suite-last',slot)}catch{}
+ }catch{
+  if(target!==pending)return
+  if(current?.frame)current.frame.inert=false
+  say(auth.isConnected()?'Transfer or storage check failed. Tap Resume to retry.':'Check local storage or reconnect to Drive.')
+ }finally{
+  working=false;exiting=false;controls()
+  if(pending&&target!==pending)pump()
+ }
+}
+addEventListener('message',e=>{
+ const m=e.data
+ if(!current?.frame||e.source!==current.frame.contentWindow||e.origin!=='null'||!m||failed)return
+ if(m.type==='fault'){say('Some controls could not load.');return}
+ if(m.type==='write'&&typeof m.k==='string'&&(m.v===null||typeof m.v==='string')){
+  const store=current.store
+  edits.textContent='Saving locally…'
+  writes=writes.then(async()=>{if(!failed)await store.write(m.k,m.v)}).then(()=>{
+   if(!failed)edits.textContent='Saved on this device only. No PC edit sync.'
+  }).catch(()=>{failed=true;controls();edits.textContent='Save failed or conflicted. Keep this screen open.'})
+  return
+ }
+ if(exiting||!allowed(current.slot,m,current.assets))return
+ navigate(m.type==='page'?current.slot:m.slot,m.anchor||'',m.type==='page'?m.file:'index.html')
+})
+function google(){
+ if(!navigator.onLine||window.google?.accounts?.oauth2||byId('gsi'))return
+ const s=document.createElement('script')
+ s.id='gsi';s.src='https://accounts.google.com/gsi/client';s.onerror=()=>s.remove();document.head.append(s)
+}
+drive.onclick=async()=>{
+ if(!window.google?.accounts?.oauth2){google();say('Wait for Google, then tap Connect again.');return}
+ drive.disabled=true
+ try{await auth.connect();say('Connected. Choose an app.');pump()}catch{say('Drive connection cancelled or unavailable.')}
+ controls()
+}
+apps.onchange=()=>navigate(apps.value)
+retry.onclick=pump
+back.onclick=()=>{
+ if(pending){pending=null;clearTimeout(timer);apps.value=current?.slot||'';try{sessionStorage.setItem('suite-last',apps.value)}catch{};say('Paused. Select the app again to resume.');controls()}
+ else if(trail.length)navigate(...trail.at(-1),true)
+}
+document.addEventListener('click',async e=>{
+ const a=e.target.closest?.('a[href]')
+ if(!a||a.origin!==location.origin||a.pathname!==new URL('./',location.href).pathname)return
+ e.preventDefault()
+ if(exiting||failed)return
+ if(!current){location.assign('./');return}
+ if(working){say('Wait for the current transfer step, then tap LIFE.');return}
+ exiting=true;clearTimeout(timer);pending=null;controls()
+ if(await flush()&&!failed){location.assign('./');return}
+ exiting=false;controls();say('Keep this screen open. Could not confirm edits.')
+})
+async function startSuite(){
+ if(window!==top||!window.isSecureContext||!navigator.locks)throw Error('Unsupported')
+ identity=await paired()
+ const id=await crypto.subtle.digest('SHA-256',enc.encode(identity.folderId))
+ db=await database('life-suite-v1-'+Array.from(new Uint8Array(id)).join('-'),true)
+ for(const slot of slots)apps.add(new Option('App '+slot,slot))
+ apps.add(new Option('LIFE','11'))
+ controls();say('Choose an app. Connect for new downloads.')
+ addEventListener('online',pump)
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden){controls();pump()}})
+ try{
+  const last=sessionStorage.getItem('suite-last')
+  if(slots.includes(last))navigate(last)
+ }catch{}
+}
+startSuite().catch(()=>say('Open this preview from your paired LIFE Home Screen app. Existing data is unchanged.'))
