@@ -79,6 +79,12 @@ function mount(host,assets,state,anchor='',file='index.html'){
  if(html.includes('name="life-app" content="7"')){
   html=html.replace("function add(list) { [...list].forEach(f => { if (!files.some(g => g.name === f.name && g.size === f.size)) files.push(f); }); show(); }",retainFiles.toString().replace("function retainFiles(","function add("))
  }
+ if(html.includes('name="life-app" content="33"')&&html.includes("Path=o=>{let e=box('div',o)")){
+  html=html.replace(/Path=o=>\{let e=box\('div',o\).*?return e\},Link=/,'Path='+waterArc.toString()+',Link=')
+   .replace("if(o.hidden)e.style.visibility='hidden'","if(o.hidden)e.hidden=true;if(o.action==='undo')e.setAttribute('aria-label','Undo last glass')")
+   .replace('font:16px \'Segoe UI\'','font:16px ui-rounded,-apple-system,system-ui,sans-serif')
+   .replace('</style>',"body{-webkit-text-size-adjust:100%;font-variant-numeric:tabular-nums}button[hidden]{display:none!important}button[data-act]{min-height:44px;min-width:44px}button[data-act=undo]>span{border:1px solid currentColor;border-radius:50%}button[data-act=add]>span{min-height:44px}main{padding-block:8px}svg{display:block}</style>")
+ }
  const csv=html.includes("sessionStorage.setItem('csvviewer-restore'")&&html.includes('location.reload();')
  if(csv)html=html.replace('location.reload();','window.__suiteReload();')
  const render=(state,temporary)=>{
@@ -115,6 +121,17 @@ function retainFiles(list){
   if(name!==f.name)say('Additional file kept as '+name)
  }
  show()
+}
+
+function waterArc(o){
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg'),ring=document.createElementNS(ns,'circle')
+ const d=o.width,r=(d-o.lineWidth)/2
+ svg.setAttribute('viewBox','0 0 '+d+' '+d)
+ svg.setAttribute('width',d);svg.setAttribute('height',d);svg.setAttribute('aria-hidden','true')
+ for(const [key,v] of Object.entries({cx:d/2,cy:d/2,r,fill:'none',stroke:col(o.stroke),'stroke-width':o.lineWidth,'stroke-linecap':o.lineCap||'butt',transform:'rotate(-90 '+d/2+' '+d/2+')'}))ring.setAttribute(key,v)
+ if(o.trim&&o.trim[1]<1)ring.setAttribute('stroke-dasharray',(2*Math.PI*r*o.trim[1])+' '+(2*Math.PI*r))
+ svg.append(ring)
+ return svg
 }
 
 
@@ -738,7 +755,7 @@ async function pump(){
   if(assets&&apps.options){
    const match=dec.decode(Uint8Array.from(atob(assets['index.html'].split(',')[1].slice(0,8192)),c=>c.charCodeAt(0))).match(/<title>([^<]{1,100})<\/title>/i)
    const option=[...apps.options].find(x=>x.value===slot)
-   if(option&&match)option.textContent=slot+' · '+match[1]
+   if(option&&match&&!option.textContent)option.textContent=match[1]
   }
   edits.textContent=assets?'Checking local changes…':'';scheduleState()
   try{sessionStorage.setItem('suite-last',slot)}catch{}
@@ -831,7 +848,13 @@ async function startSuite(){
  }
  const id=await crypto.subtle.digest('SHA-256',enc.encode(identity.folderId+(identity.session||'')))
  db=await database((slots.length===1?'life-single-store-'+single+'-':'life-suite-v1-')+Array.from(new Uint8Array(id)).join('-'),true)
- for(const slot of slots)apps.add(new Option(slot===single?document.title:'App '+slot,slot))
+ const names={"0": "Design", "1": "Chip Block", "10": "Index", "12": "Timeline", "13": "Photo Frame", "14": "Ocean", "17": "Records Calendar", "18": "Roulette", "19": "Elevation", "2": "Courses", "20": "Sheets", "21": "Chat", "22": "Transcript Calendar", "23": "Timestamps", "24": "Music", "26": "Activity", "27": "Day Timeline", "28": "My Day", "29": "Training", "3": "CSV Viewer", "30": "Daily Art", "31": "Fun Fact", "32": "Legs + Core", "33": "Water Tracker", "34": "Whiteboard", "35": "Word of the Day", "36": "Workouts", "4": "Displays", "5": "Docs", "6": "Clone", "7": "File Splitter", "8": "Plans"}
+ for(const slot of slots)apps.add(new Option(names[slot]+' ('+slot+')',slot))
+ apps.style.maxWidth='100%'
+ apps.style.flex='1 0 158px'
+ apps.style.order='-1'
+ apps.style.flexBasis='100%'
+ apps.setAttribute('aria-label','Choose app by name')
  apps.add(new Option('LIFE','11'))
  refreshSignIn();say('Choose an app. Connect for new downloads.')
  addEventListener('online',pump)
