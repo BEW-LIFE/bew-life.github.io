@@ -897,28 +897,50 @@ async function standaloneIdentity(){
   submit.textContent='Connect this app'
   panel.append(input,submit)
   loadSuiteGoogle()
-  submit.onclick=async()=>{
-   submit.disabled=true
+  let prepared=null,revision=0,busy=false
+  input.oninput=async()=>{
+   const ticket=++revision
+   prepared=null
+   if(input.value.trim().length!==52)return
    try{
     const code=input.value.trim()
     if(!/^[a-zA-Z0-9_-]{52}$/.test(code)){say('Check the 52-character app code.');return}
     const raw=Uint8Array.from(atob(code.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0))
     const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',raw.slice(0,33)))
+    if(ticket!==revision)return
     if(String(raw[0])!==single||!raw.slice(33).every((v,i)=>hash[i]===v)){say('Wrong app or incomplete code.');return}
-    if(!window.google?.accounts?.oauth2){loadSuiteGoogle();say('Wait for Google, then try again.');return}
+    prepared={code,raw,hash}
+    say('Code checked. Tap Connect this app.')
+   }catch{say('Could not check this code on this device.')}
+  }
+  submit.onclick=async()=>{
+   if(busy)return
+   if(!prepared||prepared.code!==input.value.trim()){
+    say('Check the 52-character app code.')
+    await input.oninput()
+    return
+   }
+   if(!window.google?.accounts?.oauth2){loadSuiteGoogle();say('Wait for Google, then try again.');return}
+   const {raw,hash}=prepared
+   let problem='Google sign-in did not complete. Tap Connect this app to retry.'
+   busy=true;submit.disabled=true;input.disabled=true
+   try{
     if(!auth.isConnected())await auth.connect()
+    problem='Could not reach Google Drive. Check your connection and retry.'
     const q="'root' in parents and trashed = false and name = 'LIFE Sync' and mimeType = 'application/vnd.google-apps.folder'"
     const params=new URLSearchParams({q,spaces:'drive',fields:'nextPageToken,incompleteSearch,files(id,shared,ownedByMe,appProperties)'})
     const res=await auth.authorizedFetch('https://www.googleapis.com/drive/v3/files?'+params)
     if(!res.ok)throw Error()
     const page=await res.json(),f=page.files?.[0]
+    problem='Could not verify a single private LIFE Sync folder.'
+    if(!page.files?.length){auth.disconnect();say('No LIFE Sync folder found. Connect with the same Google account as LIFE.');return}
     if(page.nextPageToken||page.incompleteSearch||page.files?.length!==1||f.shared!==false||f.ownedByMe!==true||f.appProperties?.lifeProbe!=='v1'||!f.id||!/^[\w-]+$/.test(f.id))throw Error()
     const key=await crypto.subtle.importKey('raw',raw.slice(1,33),'AES-GCM',false,['encrypt','decrypt'])
     const pair={key,folderId:f.id}
     pair.confirm=async()=>{await io.commit(existing,{key,folderId:f.id,session:pair.session});delete pair.confirm;saved.close()};pair.session=Array.from(hash.slice(0,16)).join("-")
     raw.fill(0);input.value='';panel.remove();resolve(pair)
-   }catch{say('Connection failed. Check your LIFE Google account and retry.')}
-   finally{submit.disabled=false}
+   }catch{say(problem)}
+   finally{busy=false;input.disabled=false;submit.disabled=false}
   }
  })
 }
