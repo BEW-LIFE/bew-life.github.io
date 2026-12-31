@@ -792,7 +792,7 @@ drive.onclick=async()=>{
  try{
   await auth.connect()
   say(current||pending?'Connected. Checking for PC changes.':'Connected. Choose an app.')
-  pump();scheduleState()
+  pump();scheduleState();resumeQueue()
  }catch{say('Drive connection cancelled or unavailable.')}
  finally{connecting=false;controls()}
 }
@@ -813,6 +813,55 @@ document.addEventListener('click',async e=>{
  if(await flush()&&!failed){location.assign('./');return}
  exiting=false;controls();say('Keep this screen open. Could not confirm edits.')
 })
+function suiteQueue({slots,active,available,installed,open,now=Date.now}){
+ const due=new Map()
+ let busy=false
+ async function tick(){
+  if(busy||!available())return
+  busy=true
+  try{
+   for(const slot of slots){
+    if(!available())return
+    if(active(slot)||(due.get(slot)||0)>now())continue
+    try{
+     if(!await installed(slot)){due.set(slot,now()+60000);continue}
+     const store=await open(slot)
+     const status=await store.status()
+     if(active(slot)||!available())continue
+     if(!['pending','waiting for PC'].includes(status)){due.set(slot,now()+60000);continue}
+     const result=await store.step()
+     due.set(slot,now()+(result==='pending'?1000:10000))
+    }catch{due.set(slot,now()+60000)}
+   }
+  }finally{busy=false}
+ }
+ return tick
+}
+function watchQueue(){
+ const tick=suiteQueue({
+  slots,active:s=>current?.slot===s||pending?.slot===s,
+  available:()=>!!db&&!document.hidden&&navigator.onLine&&auth.isConnected()&&!failed&&!working&&!exiting&&!checking,
+  installed:async s=>{
+   const row=await durableSlot(db,'state-'+s).read()
+   if(!row.body||row.format!==2)return false
+   return !!(await durableSlot(db,s).read()).installed?.length
+  },
+  open:s=>loadState(db,identity,s)
+ })
+ let timer
+ const schedule=()=>{
+  clearTimeout(timer)
+  if(!document.hidden&&navigator.onLine&&auth.isConnected()){
+   timer=setTimeout(async()=>{try{await tick()}finally{schedule()}},10000)
+  }
+ }
+ addEventListener('online',schedule)
+ document.addEventListener('visibilitychange',schedule)
+ schedule()
+ return schedule
+}
+
+let resumeQueue=()=>{}
 async function startSuite(){
  if(window!==top||!window.isSecureContext||!navigator.locks)throw Error('Unsupported')
  identity=await paired()
@@ -820,7 +869,7 @@ async function startSuite(){
  db=await database('life-suite-v1-'+Array.from(new Uint8Array(id)).join('-'),true)
  for(const slot of slots)apps.add(new Option('App '+slot,slot))
  apps.add(new Option('LIFE','11'))
- refreshSignIn();say('Choose an app. Connect for new downloads.')
+ resumeQueue=watchQueue();refreshSignIn();say('Choose an app. Connect for new downloads.')
  addEventListener('online',pump)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden){controls();pump()}})
  try{
