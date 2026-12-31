@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'unsafe-inline' https://accounts.google.com/gsi/style; connect-src https://accounts.google.com/gsi/ https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/; frame-src https://accounts.google.com/gsi/; base-uri 'none'; form-action 'none'">
+<title>LIFE Sync Test</title><link rel="manifest" href="auto.webmanifest"><link rel="apple-touch-icon" href="icon-180.png">
+<style>
+*{box-sizing:border-box}html,body{touch-action:pan-x pan-y}body{background:#f7f4eb;color:#123b34;margin:0;font:16px/1.5 system-ui}
+main{max-width:34rem;margin:auto;padding:0 20px calc(24px + env(safe-area-inset-bottom))}
+header{background:#123b34;color:#fff8ec;padding:calc(28px + env(safe-area-inset-top)) 22px 32px;margin:0 -20px 24px}
+small{letter-spacing:.13em;font-weight:650;color:#f7ce95}h1{font:2.3rem Georgia;margin:12px 0}
+p{margin:.5rem 0 1rem}button{font:600 16px system-ui;border:1px solid #a5b7ad;background:transparent;color:inherit;border-radius:14px;min-height:50px;padding:10px;cursor:pointer}
+button[aria-pressed=true],#connect{background:#123b34;color:white}#connect{width:100%;margin:16px 0}
+button:disabled{opacity:.55}section{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+#status{padding:14px;border-radius:14px;background:#e4eee6;font-weight:600}
+#conflict{padding:12px;background:#ffe8c1;border-radius:12px}
+summary{padding:14px 0;cursor:pointer}li,footer{font-size:.9rem}footer{margin-top:18px;color:#48625b}ol{padding-left:22px}
+@media(max-width:360px){section{grid-template-columns:1fr}}
+</style></head><body><main>
+<header><small>LIFE / SYNC TEST</small><h1>A walk by the sea</h1>Fictional entry · No journal access</header>
+<p id="status" role="status">Opening local storage…</p>
+<p>Choose a time for the walk.</p>
+<section><button disabled>Morning</button><button disabled>Noon</button><button disabled>Evening</button></section>
+<p id="pc"></p><div id="conflict" hidden><p id="both"></p><button id="mine">Keep mine</button> <button id="theirs">Use PC</button></div>
+<button id="connect" disabled>Connect Google Drive</button>
+<details><summary>Local history</summary><ol></ol></details>
+<footer>Only the sample selection travels to LIFE Sync in Drive. Keep this test open while syncing. Google may ask you to reconnect.<p id="offline"></p></footer>
+</main><script type="module" src="./auto.js"></script></body></html>
