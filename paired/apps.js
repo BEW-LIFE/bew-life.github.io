@@ -482,11 +482,13 @@ async function loadState(db,identity,slot,options={}){
    return shared(k)
   })
  }
- async function step(){
+ async function step(allowed=()=>true){
   return locks.request('suite-sync-'+slot,async()=>{
+   if(!allowed())return 'pending'
    const version=await (options.version||packageVersion)()
    if(!revision(version))throw Error('Missing app version')
    const {data:start}=await read()
+   if(!allowed())return 'pending'
    if(start.conflict)return 'conflict'
    if(start.version&&start.version!==version)throw Error('App version changed')
    if(csv&&!start.base&&!start.bootstrapped&&!start.job)start.dirty=false
@@ -813,12 +815,13 @@ document.addEventListener('click',async e=>{
  if(await flush()&&!failed){location.assign('./');return}
  exiting=false;controls();say('Keep this screen open. Could not confirm edits.')
 })
-function suiteQueue({slots,active,available,installed,open,now=Date.now}){
+function suiteQueue({slots,active,available,installed,open,pullable=()=>false,now=Date.now}){
  const due=new Map()
  let busy=false
  async function tick(){
   if(busy||!available())return
   busy=true
+  let checked=false
   try{
    for(const slot of slots){
     if(!available())return
@@ -828,9 +831,12 @@ function suiteQueue({slots,active,available,installed,open,now=Date.now}){
      const store=await open(slot)
      const status=await store.status()
      if(active(slot)||!available())continue
-     if(!['pending','waiting for PC'].includes(status)){due.set(slot,now()+60000);continue}
-     const result=await store.step()
-     due.set(slot,now()+(result==='pending'?1000:10000))
+     if(status==='current'&&pullable(slot)){
+      if(checked)continue
+      checked=true
+     }else if(!['pending','waiting for PC'].includes(status)){due.set(slot,now()+60000);continue}
+     const result=await store.step(()=>available()&&!active(slot))
+     due.set(slot,now()+(result==='pending'?1000:result==='waiting for PC'?10000:300000))
     }catch{due.set(slot,now()+60000)}
    }
   }finally{busy=false}
@@ -839,7 +845,7 @@ function suiteQueue({slots,active,available,installed,open,now=Date.now}){
 }
 function watchQueue(){
  const tick=suiteQueue({
-  slots,active:s=>current?.slot===s||pending?.slot===s,
+  pullable:s=>["0", "10", "14", "18", "2", "20", "22", "24", "3", "30", "31", "32", "33", "34", "35", "36", "4", "5", "6", "8"].includes(s),slots,active:s=>current?.slot===s||pending?.slot===s,
   available:()=>!!db&&!document.hidden&&navigator.onLine&&auth.isConnected()&&!failed&&!working&&!exiting&&!checking,
   installed:async s=>{
    const row=await durableSlot(db,'state-'+s).read()
@@ -851,6 +857,7 @@ function watchQueue(){
  let timer
  const schedule=()=>{
   clearTimeout(timer)
+  controls()
   if(!document.hidden&&navigator.onLine&&auth.isConnected()){
    timer=setTimeout(async()=>{try{await tick()}finally{schedule()}},10000)
   }
