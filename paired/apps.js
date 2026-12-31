@@ -337,20 +337,151 @@ async function paired(){
   return {key,folderId}
  }finally{life.close()}
 }
-async function loadState(db,identity,slot){
- const io=durableSlot(db,'state-'+slot)
- const ad=enc.encode('suite-state-v1/'+identity.folderId+'/'+slot)
- const cipher=iv=>({name:'AES-GCM',iv,additionalData:ad})
- let previous=await io.read()
- const state=Object.assign(Object.create(null),previous.body?JSON.parse(dec.decode(await crypto.subtle.decrypt(cipher(previous.iv),identity.key,previous.body))):{})
- return {state,async write(k,v){
-  if(v===null)delete state[k];else state[k]=v
+// State and pending exchange share one IndexedDB record. Never hold the edit lock across network I/O.
+async function loadState(db,identity,slot,options={}){
+ packageRequest(slot,[])
+ const io=options.io||durableSlot(db,'state-'+slot)
+ const locks=options.locks||navigator.locks
+ const {key,folderId}=identity
+ const tag=folderId+'/'+slot
+ const cipher=(name,iv)=>({name:'AES-GCM',iv,additionalData:enc.encode(name+tag)})
+ const decrypt=async(name,iv,body)=>JSON.parse(dec.decode(await crypto.subtle.decrypt(cipher(name,iv),key,body)))
+ const valid=s=>s&&typeof s==='object'&&!Array.isArray(s)&&Object.keys(s).every(k=>k.length<=2048&&typeof s[k]==='string')
+ const equal=(a,b)=>Object.keys(a).length===Object.keys(b).length&&Object.keys(a).every(k=>Object.hasOwn(b,k)&&a[k]===b[k])
+ const revision=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)
+ const lock=fn=>locks.request('suite-edit-'+slot,fn)
+ async function read(){
+  const row=await io.read()
+  let data
+  if(row.format===2){
+   data=await decrypt('suite-state-v2/',row.iv,row.body)
+   if(data.revision!==row.revision)throw Error('Wrong state revision')
+   if(data.job)data.job.bytes=Uint8Array.from(atob(data.job.bytes),c=>c.charCodeAt(0))
+  }else{
+   if(row.format||row.revision&&!row.body)throw Error('Unknown state format')
+   const state=row.body?await decrypt('suite-state-v1/',row.iv,row.body):{}
+   data={state,dirty:!!row.body,base:'',generation:0}
+  }
+  if(!valid(data.state))throw Error('Invalid state')
+  data.state=Object.assign(Object.create(null),data.state)
+  return {row,data}
+ }
+ async function commit({row,data}){
   const iv=crypto.getRandomValues(new Uint8Array(12))
-  const body=await crypto.subtle.encrypt(cipher(iv),identity.key,enc.encode(JSON.stringify(state)))
-  await io.commit(previous,{iv,body})
-  previous={revision:previous.revision+1}
- }}
+  let job=null
+  if(data.job){
+   const parts=[]
+   for(let i=0;i<data.job.bytes.length;i+=24576)parts.push(btoa(String.fromCharCode(...data.job.bytes.subarray(i,i+24576))))
+   job={...data.job,bytes:parts.join('')}
+  }
+  const body=await crypto.subtle.encrypt(cipher('suite-state-v2/',iv),key,enc.encode(JSON.stringify({...data,job,revision:row.revision+1})))
+  await io.commit(row,{format:2,iv,body})
+ }
+ async function packageVersion(){
+  const item=(await durableSlot(db,slot).read()).installed?.[0]
+  const {package:p}=await decrypt('suite-local-v1/',item.iv,item.bytes)
+  if(p.slot!==slot||p.part!==0||!revision(p.version))throw Error('Wrong installation')
+  return p.version
+ }
+ const state=(await read()).data.state
+ const status=async()=>{
+  const {data:d}=await read()
+  return d.conflict?'conflict':!equal(state,d.state)?'reopen':d.job?'waiting for PC':d.dirty?'pending':'current'
+ }
+ async function write(k,v){
+  if(typeof k!=='string'||k.length>2048||v!==null&&typeof v!=='string')throw Error('Invalid edit')
+  return lock(async()=>{
+   const entry=await read(),d=entry.data
+   if(!equal(state,d.state))throw Error('Reopen app before editing')
+   if(v===null)delete d.state[k];else d.state[k]=v
+   if(equal(state,d.state))return
+   d.generation++;d.dirty=true
+   await commit(entry)
+   if(v===null)delete state[k];else state[k]=v
+  })
+ }
+ async function step(){
+  return locks.request('suite-sync-'+slot,async()=>{
+   const version=await (options.version||packageVersion)()
+   if(!revision(version))throw Error('Missing app version')
+   const {data:start}=await read()
+   if(start.conflict)return 'conflict'
+   if(start.version&&start.version!==version)throw Error('App version changed')
+   const name='suite/'+slot+'/state/'+version
+   let outcome
+   const wire=exchange({key,folderId,authorizedFetch:options.authorizedFetch||auth.authorizedFetch,locks,reserveReply:true,
+    load:async()=>(await read()).data.job,
+    save:job=>lock(async()=>{
+     const entry=await read(),d=entry.data
+     if(d.job&&d.job.id!==job.id)throw Error('Concurrent transfer')
+     if(!d.job){
+      if(d.base!==start.base||d.conflict)throw Error('Changed base')
+      d.sentGeneration=start.generation;d.sentChange=start.dirty;d.version=version
+     }
+     d.job=job
+     await commit(entry)
+    }),
+    apply:(result,job)=>lock(async()=>{
+     const entry=await read(),d=entry.data
+     const p=result.appState
+     if(d.job?.id!==job.id||d.version!==version||p?.slot!==slot||p.version!==version||
+        !valid(p.state)||!(revision(p.revision)||p.revision===''&&!Object.keys(p.state).length)||
+        !['current','saved','conflict'].includes(p.status)||!d.sentChange&&p.status!=='current')throw Error('Invalid state reply')
+     const newer=d.generation!==d.sentGeneration
+     const same=equal(d.state,p.state)
+     if(!same&&(p.status==='conflict'||(!d.sentChange&&newer&&p.revision!==d.base))){
+      d.conflict={state:p.state,revision:p.revision,local:d.state}
+      d.dirty=true
+     }else{
+      if(d.sentChange&&!newer&&!same)throw Error('Write mismatch')
+      if(!newer)d.state=p.state
+      d.dirty=newer&&!same
+      d.base=p.revision
+     }
+     d.job=null
+     outcome=p.status
+     await commit(entry)
+    })
+   })
+   if(!start.job){
+    const changes=[]
+    if(start.dirty){
+     const value=JSON.stringify(start.state)
+     if(enc.encode(value).length>4500000)throw Error('Saved locally. Too large for sync.')
+     changes.push({key:name,base:start.base,value})
+    }
+    await wire.queue({known:{[name]:start.base},changes})
+   }
+   await wire.refresh()
+   const next=await status()
+   return next==='current'&&outcome==='saved'?'saved':next
+  })
+ }
+ return {state,write,step,status}
 }
+
+const lifeRules={"tabs":{"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855":[0,"9bc56096ea757f786a231c29df4dbdf6c58d1368d91a734e21a33c7487837895"],"5b08a9dfc2c8dbf86c2b22912bd3d27769ffb766becf61592ffdd0b57ce54ddc":[356,"bbec9a14e503cd23d7dbc05587fe18e89ac73d0b81c757a5e1bc4dbd4282c307"],"e50d6842338ff087684513c41924f3b38e5e9ca50810a292efa5a7d99fa77757":[7,"843f9ada16c32fffe60fd67869af337ce96b3839cbb96b5886df97fdf2ae977a"],"ed6f8e50548aa1e0af8ca8002e33c596e1ca0cb1d54b15072e4c70beb006e8bd":[764,"464308dc44276453ca95f8c225a26ef3652d02f0762f20d7f26be586c148c336"],"8be6c1e197831ca5fc095683b2ef4acdd9fa51f7a9f4b3eaba90dd795847ae5c":[360,"258faf3bb01094dcdd8339d3da8307b792f00db00457e81ac577a976ad54b4c0"]},"books":["0e4f6fda4b1338cdf32aa26b69955773a3acd25abaa4bfc44059654753d31f1f","24139acab8ea774521ff31f434fbb7708552a300bc839495ac0e209e37cbbcc5","3b76d5941036d4a602bab0182cef7ea13f2bde6a623e86af963ebb4c362034fa","67b70edad1250df4f7934640315fd9045d232a6e783ae3e8bbf17b9e650a5357"],"root":"0b55c94483f361ad5024e175dc4091067163f5b7c4ccfce75ff74c805623bd31"}
+async function lifeHash(s){
+ const b=await crypto.subtle.digest('SHA-256',enc.encode(s))
+ return Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('')
+}
+async function lifeSend(key,kind,anchor){
+ const iv=crypto.getRandomValues(new Uint8Array(12)),id='suite-route-v1/'+kind
+ const body=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(id)},key,enc.encode(JSON.stringify({anchor,at:Date.now()})))
+ sessionStorage.setItem(id,JSON.stringify([...iv,...new Uint8Array(body)]))
+}
+async function lifeTake(key,kind){
+ try{
+  const id='suite-route-v1/'+kind,t=sessionStorage.getItem(id)
+  if(!t)return null
+  sessionStorage.removeItem(id)
+  if(t.length>1024)return null
+  const bytes=new Uint8Array(JSON.parse(t))
+  const {anchor,at}=JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12),additionalData:enc.encode(id)},key,bytes.slice(12))))
+  return typeof anchor==='string'&&Number.isSafeInteger(at)&&Math.abs(Date.now()-at)<180000?anchor:null
+ }catch{return null}
+}
+
 function allowed(current,m,assets){
  if(!m||typeof m!=='object'||m.anchor!==undefined&&(typeof m.anchor!=='string'||m.anchor.length>512))return false
  if(m.type==='page')return ['uber.html','door.html','Biology.html','Foundations.html','Math.html','index.html'].includes(m.file)&&Object.hasOwn(assets,m.file)
@@ -361,10 +492,52 @@ function allowed(current,m,assets){
  return true
 }
 let db,identity,current=null,pending=null,working=false,writes=Promise.resolve(),failed=false,trail=[],timer,exiting=false
+let stateTimer,checking=false
+function scheduleState(delay=400){
+ clearTimeout(stateTimer)
+ stateTimer=setTimeout(checkState,delay)
+}
+async function checkState(){
+ const target=current
+ if(!target?.store||failed||document.hidden)return
+ if(working||checking||exiting){scheduleState(1000);return}
+ checking=true
+ try{
+  await writes
+  if(failed||target!==current)return
+  let status=await target.store.status()
+  if(status!=='conflict'&&status!=='reopen'){
+   if(!navigator.onLine||!auth.isConnected()){
+    if(current===target)edits.textContent=(status==='current'?'On device. ':'Changes queued. ')+'Connect to sync with the PC preview.'
+    return
+   }
+   status=await target.store.step()
+  }
+  if(current!==target)return
+  if(status==='reopen'){
+   target.frame.inert=true
+   edits.textContent='PC changes received. Reopening…'
+   if(!pending&&!working&&!exiting)navigate(target.slot,target.anchor,target.file,'refresh')
+   else scheduleState(500)
+   return
+  }
+  if(status==='conflict'){edits.textContent='Both versions kept. Sync paused for review.';return}
+  edits.textContent=status==='saved'||status==='current'?'Synced with PC preview':status==='pending'?'Changes queued':'Waiting for PC'
+  if(status==='pending'||status==='waiting for PC')scheduleState(status==='pending'?600:10000)
+ }catch{
+  if(current===target&&!failed){
+   edits.textContent='Sync interrupted. Local changes kept. Reconnect or tap Resume.'
+   if(auth.isConnected()&&navigator.onLine)scheduleState(30000)
+  }
+ }finally{checking=false;controls()}
+}
+addEventListener('online',()=>scheduleState())
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)scheduleState()})
+
 function controls(){
  apps.disabled=!db||exiting||failed
  back.disabled=exiting||failed||!current&& !pending||!pending&&!trail.length
- retry.disabled=!pending||working||failed
+ retry.disabled=(!pending&&!current?.store)||working||failed
  drive.disabled=!db||auth.isConnected()||failed
  drive.textContent=auth.isConnected()?'Connected':'Connect'
 }
@@ -429,11 +602,12 @@ async function pump(){
    next.frame=mount(host,assets,next.store.state,anchor,file)
    say('Opened from this device')
   }else{
-   const pane=document.createElement('section')
-   pane.innerHTML='<h1>LIFE</h1><p>Use Back to return to the preview. The archived tab has no verified local destination.</p><br><a href="../paired/">Open LIFE home</a>'
-   host.replaceChildren(pane);say('LIFE home')
+   await lifeSend(identity.key,'reader',anchor)
+   sessionStorage.setItem('suite-last',current?.slot||'')
+   location.assign('./')
+   return
   }
-  if(target.returning)trail.pop()
+  if(target.returning==='refresh'){}else if(target.returning)trail.pop()
   else if(current&&!(current.slot==='10'&&slot==='10'&&current.file==='index.html'&&anchor&&anchor===current.anchor&&((file==='uber.html'&&anchor.startsWith('uber:'))||(file==='door.html'&&anchor.startsWith('door:')))))trail.push([current.slot,current.anchor,current.file])
   current=next;pending=null
   if(assets&&apps.options){
@@ -441,7 +615,7 @@ async function pump(){
    const option=[...apps.options].find(x=>x.value===slot)
    if(option&&match)option.textContent=slot+' · '+match[1]
   }
-  edits.textContent='Edits stay on this device. No PC edit sync.'
+  edits.textContent=assets?'Checking local changes…':'';scheduleState()
   try{sessionStorage.setItem('suite-last',slot)}catch{}
  }catch{
   if(target!==pending)return
@@ -460,26 +634,26 @@ addEventListener('message',e=>{
   const store=current.store
   edits.textContent='Saving locally…'
   writes=writes.then(async()=>{if(!failed)await store.write(m.k,m.v)}).then(()=>{
-   if(!failed)edits.textContent='Saved on this device only. No PC edit sync.'
+   if(!failed){edits.textContent='Saved locally';scheduleState()}
   }).catch(()=>{failed=true;controls();edits.textContent='Save failed or conflicted. Keep this screen open.'})
   return
  }
  if(exiting||!allowed(current.slot,m,current.assets))return
  navigate(m.type==='page'?current.slot:m.slot,m.anchor||'',m.type==='page'?m.file:'index.html')
 })
-function google(){
+function loadSuiteGoogle(){
  if(!navigator.onLine||window.google?.accounts?.oauth2||byId('gsi'))return
  const s=document.createElement('script')
  s.id='gsi';s.src='https://accounts.google.com/gsi/client';s.onerror=()=>s.remove();document.head.append(s)
 }
 drive.onclick=async()=>{
- if(!window.google?.accounts?.oauth2){google();say('Wait for Google, then tap Connect again.');return}
+ if(!window.google?.accounts?.oauth2){loadSuiteGoogle();say('Wait for Google, then tap Connect again.');return}
  drive.disabled=true
- try{await auth.connect();say('Connected. Choose an app.');pump()}catch{say('Drive connection cancelled or unavailable.')}
+ try{await auth.connect();say('Connected. Choose an app.');pump();scheduleState()}catch{say('Drive connection cancelled or unavailable.')}
  controls()
 }
 apps.onchange=()=>navigate(apps.value)
-retry.onclick=pump
+retry.onclick=()=>pending?pump():scheduleState(0)
 back.onclick=()=>{
  if(pending){pending=null;clearTimeout(timer);apps.value=current?.slot||'';try{sessionStorage.setItem('suite-last',apps.value)}catch{};say('Paused. Select the app again to resume.');controls()}
  else if(trail.length)navigate(...trail.at(-1),true)
@@ -506,6 +680,8 @@ async function startSuite(){
  addEventListener('online',pump)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden){controls();pump()}})
  try{
+  const book=await lifeTake(identity.key,'docs')
+  if(book&&lifeRules.books.includes(await lifeHash(book))){navigate('5',book);return}
   const last=sessionStorage.getItem('suite-last')
   if(slots.includes(last))navigate(last)
  }catch{}

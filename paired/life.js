@@ -322,6 +322,28 @@ window.phoneStore={getItem:k=>box[k]?.value??null,setItem(k,value){
 function script(bytes){
  return new Promise((ok,no)=>{let s=document.createElement('script');s.src=URL.createObjectURL(new Blob([bytes],{type:'text/javascript'}));s.onload=()=>{URL.revokeObjectURL(s.src);ok()};s.onerror=no;document.head.append(s)})
 }
+const lifeRules={"tabs":{"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855":[0,"9bc56096ea757f786a231c29df4dbdf6c58d1368d91a734e21a33c7487837895"],"5b08a9dfc2c8dbf86c2b22912bd3d27769ffb766becf61592ffdd0b57ce54ddc":[356,"bbec9a14e503cd23d7dbc05587fe18e89ac73d0b81c757a5e1bc4dbd4282c307"],"e50d6842338ff087684513c41924f3b38e5e9ca50810a292efa5a7d99fa77757":[7,"843f9ada16c32fffe60fd67869af337ce96b3839cbb96b5886df97fdf2ae977a"],"ed6f8e50548aa1e0af8ca8002e33c596e1ca0cb1d54b15072e4c70beb006e8bd":[764,"464308dc44276453ca95f8c225a26ef3652d02f0762f20d7f26be586c148c336"],"8be6c1e197831ca5fc095683b2ef4acdd9fa51f7a9f4b3eaba90dd795847ae5c":[360,"258faf3bb01094dcdd8339d3da8307b792f00db00457e81ac577a976ad54b4c0"]},"books":["0e4f6fda4b1338cdf32aa26b69955773a3acd25abaa4bfc44059654753d31f1f","24139acab8ea774521ff31f434fbb7708552a300bc839495ac0e209e37cbbcc5","3b76d5941036d4a602bab0182cef7ea13f2bde6a623e86af963ebb4c362034fa","67b70edad1250df4f7934640315fd9045d232a6e783ae3e8bbf17b9e650a5357"],"root":"0b55c94483f361ad5024e175dc4091067163f5b7c4ccfce75ff74c805623bd31"}
+async function lifeHash(s){
+ const b=await crypto.subtle.digest('SHA-256',enc.encode(s))
+ return Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('')
+}
+async function lifeSend(key,kind,anchor){
+ const iv=crypto.getRandomValues(new Uint8Array(12)),id='suite-route-v1/'+kind
+ const body=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(id)},key,enc.encode(JSON.stringify({anchor,at:Date.now()})))
+ sessionStorage.setItem(id,JSON.stringify([...iv,...new Uint8Array(body)]))
+}
+async function lifeTake(key,kind){
+ try{
+  const id='suite-route-v1/'+kind,t=sessionStorage.getItem(id)
+  if(!t)return null
+  sessionStorage.removeItem(id)
+  if(t.length>1024)return null
+  const bytes=new Uint8Array(JSON.parse(t))
+  const {anchor,at}=JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12),additionalData:enc.encode(id)},key,bytes.slice(12))))
+  return typeof anchor==='string'&&Number.isSafeInteger(at)&&Math.abs(Date.now()-at)<180000?anchor:null
+ }catch{return null}
+}
+
 async function boot(){
  const asset=n=>read(files[n]),html=new DOMParser().parseFromString(dec.decode(await asset('index.html')),'text/html')
  html.querySelectorAll('script').forEach(x=>x.remove())
@@ -353,7 +375,7 @@ async function boot(){
  await script(await asset('library.js'))
  let reader=dec.decode(await asset('reader.js')).replaceAll('localStorage.','window.phoneStore.')
  await script(reader+`
- window.lifeView={editingKey:()=>editing?key(active):null,reload:k=>{if(!editing&&key(active)===k)openDoc(active)},flush:flushDraft,title:k=>docs.find(d=>'draft-'+d.id===k)?.title||k,plain:v=>{let t=document.createElement('template');t.innerHTML=clean(v||'');return t.content.textContent}}
+ window.lifeView={jumpAt:i=>{if(!editing&&docs[i]){openDoc(i);return active===i}return false},editingKey:()=>editing?key(active):null,reload:k=>{if(!editing&&key(active)===k)openDoc(active)},flush:flushDraft,title:k=>docs.find(d=>'draft-'+d.id===k)?.title||k,plain:v=>{let t=document.createElement('template');t.innerHTML=clean(v||'');return t.content.textContent}}
  `)
  if(!window.lifeView)throw Error('reader')
  await script(await asset('records-map.js'))
@@ -379,6 +401,58 @@ async function boot(){
  add('button','Keep phone',()=>choose(true));add('button','Keep PC',()=>choose(false))
  }
  panel.showModal()
+ }
+
+ async function resolveTab(anchor){
+  const r=lifeRules.tabs[await lifeHash(anchor)]
+  if(!r)return -1
+  let found=-1
+  for(const [i,d] of docs.entries()){
+   if(d.pos!==r[0]||await lifeHash(d.id+'|'+d.title)!==r[1])continue
+   if(found>=0)return -1
+   found=i
+  }
+  return found
+ }
+ const route=await lifeTake(secret,'reader')
+ if(route!==null){
+  let i=await resolveTab(route)
+  const fallback=i<0
+  if(fallback)i=await resolveTab('')
+  if(i>=0)window.lifeView.jumpAt(i)
+  if(fallback){
+   const note=document.createElement('button')
+   note.textContent='Archived tab unavailable ? dismiss'
+   note.onclick=()=>note.remove()
+   $('#strip').append(note)
+  }
+ }
+ const rootDoc=docs.find(d=>d.folder==='LIFE'&&d.pos===0)
+ if(rootDoc&&await lifeHash(rootDoc.id.split(':')[0])===lifeRules.root){
+  const items=new Map()
+  for(const d of docs){
+   if(!d.html.includes('https://claude.ai/artifact/'))continue
+   for(const [,raw,slug,fragment] of d.html.matchAll(/href="(https:\/\/claude\.ai\/artifact\/([a-zA-Z0-9]{22})(?:#([a-f0-9-]{13}))?)"/g)){
+    if(items.has(raw))continue
+    if(fragment&&slug===rootDoc.id.split(':')[0]){
+     const i=await resolveTab(fragment)
+     if(i>=0)items.set(raw,{i})
+    }else if(!fragment&&lifeRules.books.includes(await lifeHash(slug)))items.set(raw,{slug})
+   }
+  }
+  frame.addEventListener('click',async e=>{
+   const dest=items.get(e.target.closest?.('#body a[href]')?.getAttribute('href'))
+   if(!dest||window.lifeView.editingKey())return
+   e.preventDefault();e.stopPropagation()
+   if(dest.i!==undefined){window.lifeView.jumpAt(dest.i);return}
+   try{
+    await queue
+    if(failed||writing||waiting||window.lifeView.editingKey())throw Error()
+    await lifeSend(secret,'docs',dest.slug)
+    if(failed||writing||waiting||window.lifeView.editingKey()){sessionStorage.removeItem('suite-route-v1/docs');throw Error()}
+    location.assign('./apps.html')
+   }catch{label='Finish saving and retry';show()}
+  },true)
  }
 
  ready=true;show();sync()

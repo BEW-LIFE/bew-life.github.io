@@ -1,0 +1,23 @@
+<!doctype html><html lang=en><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name=referrer content=no-referrer>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';manifest-src 'self';worker-src 'self';script-src 'self' 'unsafe-inline' data: https://accounts.google.com/gsi/client;connect-src data: https://accounts.google.com/gsi/ https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/;style-src 'unsafe-inline' data: https://accounts.google.com/gsi/style;frame-src 'self' about: https://accounts.google.com/gsi/;img-src 'self' data: blob:;media-src blob: data:;font-src data:;base-uri 'none';form-action 'none'">
+<title>Music</title>
+<link rel="manifest" href="./a24.webmanifest">
+<link rel="apple-touch-icon" href="./a24.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Music">
+<meta name="theme-color" content="#102b29">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#102b29;color:#f8f1e7;font:16px system-ui;height:100dvh;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header{display:flex;gap:6px;align-items:center;padding:8px;flex-wrap:wrap}
+button,select,a{font:inherit;font-size:16px;border-radius:10px;color:#ffe0af;background:#204642;border:0;min-height:44px;padding:9px 7px;touch-action:manipulation}
+select{flex:1;min-width:85px;max-width:40vw}
+button:disabled{opacity:.55}button#drive{color:#102b29;background:#ffda9e}
+p{margin:4px 12px;font-size:14px}#status{color:#f9cb89}main{flex:1;min-height:0;background:#f3efe6;color:#193633}
+section{padding:24px}a{display:inline-block}h1{font:36px Georgia}
+</style></head><body data-start="24">
+<header><a href="./">LIFE</a><button id=back disabled>Back</button><select aria-label="Choose app" id=apps disabled><option value="">Choose app</option></select><button id=drive disabled>Connect</button><button id=retry disabled>Resume</button></header>
+<p role=status id=status>Checking this device…</p><p id=edits>Connect for encrypted PC preview sync.</p>
+<main id=host><section><img width="80" height="80" style="border-radius:20px" src="./a24.png" alt=""><h1>Music</h1><p>Checking for an existing connection on this device.</p></section></main>
+<script src="./launch.js"></script></body></html>
