@@ -83,6 +83,7 @@ function mount(host,assets,state,anchor='',file='index.html'){
   html=html.replace(/Path=o=>\{let e=box\('div',o\).*?return e\},Link=/,'Path='+waterArc.toString()+',Link=')
    .replace("if(o.hidden)e.style.visibility='hidden'","if(o.hidden)e.hidden=true;if(o.action==='undo')e.setAttribute('aria-label','Undo last glass')")
    .replace('font:16px \'Segoe UI\'','font:16px ui-rounded,-apple-system,system-ui,sans-serif')
+   .replace("draw();setInterval(draw,60000);onfocus=draw","draw();setInterval(draw,60000);onfocus=draw;addEventListener('load',draw,{once:true});matchMedia('(prefers-color-scheme:dark)').addEventListener('change',draw)")
    .replace('</style>',"body{-webkit-text-size-adjust:100%;font-variant-numeric:tabular-nums}button[hidden]{display:none!important}button[data-act]{min-height:44px;min-width:44px}button[data-act=undo]>span{border:1px solid currentColor;border-radius:50%}button[data-act=add]>span{min-height:44px}main{padding-block:8px}svg{display:block}</style>")
  }
  const csv=html.includes("sessionStorage.setItem('csvviewer-restore'")&&html.includes('location.reload();')
