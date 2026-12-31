@@ -724,6 +724,10 @@ async function pump(){
     if(!auth.isConnected()){say('Tap Connect to download this app.');return}
     say('Requesting encrypted app from PC…')
     const result=await channel.step()
+    if(identity.confirm&&result!=='installed'){
+     const partial=await io.read()
+     if(partial.waiting?.length)await identity.confirm()
+    }
     if(target!==pending)return
     if(result!=='installed'){
      if(target===pending){
@@ -842,11 +846,10 @@ document.addEventListener('click',async e=>{
 })
 async function startSuite(){
  if(window!==top||!window.isSecureContext||!navigator.locks)throw Error('Unsupported')
- if(!slots.includes(single))throw Error();try{identity=await paired();apps.title='Paired LIFE - permissions checked by PC'}catch{
-  if(!slots.includes(single))throw Error()
-  identity=await standaloneIdentity()
-  slots.splice(0,slots.length,single)
- }
+ if(!slots.includes(single))throw Error()
+ identity=await standaloneIdentity()
+ if(identity.session)slots.splice(0,slots.length,single)
+ else apps.title='Paired LIFE - permissions checked by PC'
  const id=await crypto.subtle.digest('SHA-256',enc.encode(identity.folderId+(identity.session||'')))
  db=await database((slots.length===1?'life-single-store-'+single+'-':'life-suite-v1-')+Array.from(new Uint8Array(id)).join('-'),true)
  const names={"0": "Design", "1": "Chip Block", "10": "Index", "12": "Timeline", "13": "Photo Frame", "14": "Ocean", "17": "Records Calendar", "18": "Roulette", "19": "Elevation", "2": "Courses", "20": "Sheets", "21": "Chat", "22": "Transcript Calendar", "23": "Timestamps", "24": "Music", "26": "Activity", "27": "Day Timeline", "28": "My Day", "29": "Training", "3": "CSV Viewer", "30": "Daily Art", "31": "Fun Fact", "32": "Legs + Core", "33": "Water Tracker", "34": "Whiteboard", "35": "Word of the Day", "36": "Workouts", "4": "Displays", "5": "Docs", "6": "Clone", "7": "File Splitter", "8": "Plans"}
@@ -874,8 +877,15 @@ async function standaloneIdentity(){
  const existing=await io.read()
  if(existing.key){
   if(existing.key.extractable||existing.key.algorithm?.name!=='AES-GCM'||!/^[\w-]+$/.test(existing.folderId))throw Error('Bad identity')
+  if(!existing.session)throw Error('Missing individual session')
+  saved.close()
   return existing
  }
+ try{
+  const shared=await paired()
+  saved.close()
+  return shared
+ }catch{}
  return new Promise(resolve=>{
   say('This app needs its own connection.')
   const panel=host.querySelector('section')
@@ -905,7 +915,7 @@ async function standaloneIdentity(){
     if(page.nextPageToken||page.incompleteSearch||page.files?.length!==1||f.shared!==false||f.ownedByMe!==true||f.appProperties?.lifeProbe!=='v1'||!f.id||!/^[\w-]+$/.test(f.id))throw Error()
     const key=await crypto.subtle.importKey('raw',raw.slice(1,33),'AES-GCM',false,['encrypt','decrypt'])
     const pair={key,folderId:f.id}
-    pair.confirm=async()=>{await io.commit(existing,{key,folderId:f.id,session:pair.session});delete pair.confirm};pair.session=Array.from(hash.slice(0,16)).join("-")
+    pair.confirm=async()=>{await io.commit(existing,{key,folderId:f.id,session:pair.session});delete pair.confirm;saved.close()};pair.session=Array.from(hash.slice(0,16)).join("-")
     raw.fill(0);input.value='';panel.remove();resolve(pair)
    }catch{say('Connection failed. Check your LIFE Google account and retry.')}
    finally{submit.disabled=false}
