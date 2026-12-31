@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; manifest-src 'self'; img-src 'self' data:; worker-src 'self'"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="life-app" content="9"><link rel="apple-touch-icon" href="phone-icon.png"><link rel="manifest" href="phone.webmanifest"><script defer src="phone-touch.js"></script>
+
+<title>Guitar tones and metronome</title>
+<meta name="claude:search" content="A guitar reference-tone page with one button per string (E A D G B E) that plays the note so you can tune by ear, plus a metronome with adjustable speed and beats per bar. Big tap buttons in a dark layout. Similar to a pitch pipe or simple tuner and click track.">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:#121417;color:#eceff3;font-family:-apple-system,system-ui,Helvetica,Arial,sans-serif;padding:18px;max-width:520px;margin:auto}
+h1{font-size:20px;margin:6px 0 2px}p.s{color:#9aa3ad;margin:0 0 16px;font-size:14px}
+h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#9aa3ad;margin:22px 0 10px}
+.strings{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.st{background:#1d2127;border:1px solid #2c333b;border-radius:12px;padding:16px 6px;text-align:center;color:#eceff3;font-size:15px;cursor:pointer}
+.st b{display:block;font-size:30px;margin-bottom:2px}
+.st small{color:#9aa3ad}
+.st.on{background:#2f6fed;border-color:#2f6fed}.st.on small{color:#dbe6ff}
+.row{display:flex;align-items:center;gap:12px;margin:10px 0}
+.row label{width:110px;color:#9aa3ad;font-size:14px}
+input[type=range]{flex:1;accent-color:#2f6fed;height:32px}
+.val{width:44px;text-align:right;font-variant-numeric:tabular-nums;font-size:18px}
+button.go{width:100%;padding:16px;border:0;border-radius:12px;background:#2f6fed;color:#fff;font-size:18px;cursor:pointer}
+button.go.on{background:#c9423b}
+.dots{display:flex;gap:8px;justify-content:center;margin:14px 0}
+.dot{width:26px;height:26px;border-radius:50%;background:#2c333b}.dot.a{background:#4b5563}
+.dot.hit{background:#2f6fed}.dot.hit.a{background:#f2a33b}
+button.sm{padding:8px 14px;border-radius:8px;border:1px solid #2c333b;background:#1d2127;color:#eceff3;font-size:15px;cursor:pointer}
+.note{color:#9aa3ad;font-size:13px;margin-top:20px;line-height:1.45}
+</style></head><body>
+<h1>Guitar tones and metronome</h1>
+<p class="s">Tap a string to hear a short pluck of its note. Tap again to hear it again.</p>
+<h2>Strings, standard tuning</h2>
+<div class="strings" id="strings"></div>
+<div class="row"><button class="sm" id="listen">Listen to my guitar (rough draft)</button></div>
+<div id="ls" style="min-height:64px;color:#9aa3ad;font-size:15px"></div>
+<div class="row"><label>Volume</label><input type="range" id="vol" min="0" max="100" value="60"></div>
+
+<h2>Metronome</h2>
+<div class="row"><label>Speed</label><input type="range" id="bpm" min="30" max="220" value="56"><span class="val" id="bpmv">56</span></div>
+<div class="row"><label>Clicks per bar</label><input type="range" id="beats" min="2" max="12" value="6"><span class="val" id="beatsv">6</span></div>
+<div class="row"><label>Quick pick</label><button class="sm" data-p="4">4/4</button><button class="sm" data-p="3">3/4</button><button class="sm" data-p="6">6/8</button></div>
+<div class="dots" id="dots"></div>
+<button class="go" id="go">Start</button>
+<div class="note">Strings from low to high: E2 82.41 Hz, A2 110.00 Hz, D3 146.83 Hz, G3 196.00 Hz, B3 246.94 Hz, E4 329.63 Hz. This plays reference tones to tune by ear; the optional Listen button uses your microphone locally until you stop or leave the page. In 6/8, the first click of each bar is the strong one, and the click on count 4 is a lighter accent. Hallelujah sits around 56 clicks a minute.</div>
+<script>
+var AC=null,master=null;
+function ctx(){if(!AC){var C=window.AudioContext||window.webkitAudioContext;AC=new C();master=AC.createGain();master.connect(AC.destination);setVol();}if(AC.state==='suspended')AC.resume();return AC;}
+function setVol(){if(master)master.gain.value=Math.pow(document.getElementById('vol').value/100,2);}
+document.getElementById('vol').oninput=setVol;
+var S=[['E','low E',82.41],['A','A',110.00],['D','D',146.83],['G','G',196.00],['B','B',246.94],['E','high E',329.63]];
+var playing=null,btns=[];
+function stopTone(){if(playing){var p=playing;playing=null;try{p.g.gain.cancelScheduledValues(AC.currentTime);p.g.gain.setTargetAtTime(0.0001,AC.currentTime,0.03);}catch(e){}}btns.forEach(function(b){b.classList.remove('on')});}
+function tone(i){var a=ctx();stopTone();
+ var t=a.currentTime,o=a.createOscillator(),o2=a.createOscillator(),g=a.createGain();
+ o.type='sine';o2.type='triangle';o.frequency.value=S[i][2];o2.frequency.value=S[i][2]*2;
+ var g2=a.createGain();g2.gain.value=0.12;o2.connect(g2);g2.connect(g);o.connect(g);g.connect(master);
+ g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(0.7,t+0.01);g.gain.exponentialRampToValueAtTime(0.0001,t+2.2);
+ o.start(t);o2.start(t);o.stop(t+2.3);o2.stop(t+2.3);
+ var b=btns[i];b.classList.add('on');playing={o:o,o2:o2,g:g,i:i};setTimeout(function(){b.classList.remove('on')},1800);}
+var sw=document.getElementById('strings');
+S.forEach(function(s,i){var b=document.createElement('button');b.className='st';b.innerHTML='<b>'+s[0]+'</b><small>'+s[1]+' · '+s[2].toFixed(1)+' Hz</small>';b.onclick=function(){tone(i)};sw.appendChild(b);btns.push(b);});
+// metronome
+var bpm=56,beats=6,running=false,next=0,cur=0,timer=null,queue=[];
+function dots(){var d=document.getElementById('dots');d.innerHTML='';for(var i=0;i<beats;i++){var x=document.createElement('div');x.className='dot'+((i===0||(beats===6&&i===3))?' a':'');d.appendChild(x);}}
+function click(t,acc){var a=AC,o=a.createOscillator(),g=a.createGain();o.frequency.value=acc===2?1500:(acc===1?1100:800);o.type='square';g.gain.setValueAtTime(0.0001,t);g.gain.exponentialRampToValueAtTime(acc?0.5:0.3,t+0.002);g.gain.exponentialRampToValueAtTime(0.0001,t+0.05);o.connect(g);g.connect(master);o.start(t);o.stop(t+0.06);}
+function sched(){while(next<AC.currentTime+0.15){var acc=cur===0?2:((beats===6&&cur===3)?1:0);click(next,acc);queue.push({t:next,i:cur});next+=60/bpm;cur=(cur+1)%beats;}}
+function draw(){if(!running)return;var now=AC.currentTime;while(queue.length&&queue[0].t<=now){var q=queue.shift();var ds=document.getElementById('dots').children;for(var k=0;k<ds.length;k++)ds[k].classList.remove('hit');if(ds[q.i])ds[q.i].classList.add('hit');}requestAnimationFrame(draw);}
+function start(){ctx();running=true;cur=0;queue=[];next=AC.currentTime+0.08;timer=setInterval(sched,25);sched();draw();var g=document.getElementById('go');g.textContent='Stop';g.classList.add('on');}
+function stop(){running=false;clearInterval(timer);var ds=document.getElementById('dots').children;for(var k=0;k<ds.length;k++)ds[k].classList.remove('hit');var g=document.getElementById('go');g.textContent='Start';g.classList.remove('on');}
+document.getElementById('go').onclick=function(){running?stop():start();};
+document.getElementById('bpm').oninput=function(){bpm=+this.value;document.getElementById('bpmv').textContent=bpm;};
+document.getElementById('beats').oninput=function(){beats=+this.value;document.getElementById('beatsv').textContent=beats;cur=0;dots();};
+Array.prototype.forEach.call(document.querySelectorAll('[data-p]'),function(b){b.onclick=function(){beats=+b.dataset.p;document.getElementById('beats').value=beats;document.getElementById('beatsv').textContent=beats;cur=0;dots();};});
+dots();
+(function(){
+var btn=document.getElementById('listen'),out=document.getElementById('ls'),st=null,raf=0;
+function say(h){out.innerHTML=h}
+function pitch(buf,sr){var n=buf.length,rms=0,i,k;for(i=0;i<n;i++)rms+=buf[i]*buf[i];rms=Math.sqrt(rms/n);if(rms<0.01)return -1;
+var minL=Math.floor(sr/400),maxL=Math.floor(sr/70),best=-1,bc=0,c=[];
+for(k=minL;k<=maxL;k++){var s=0;for(i=0;i<n-k;i++)s+=buf[i]*buf[i+k];c[k]=s;if(s>bc){bc=s;best=k}}
+if(best<0)return -1;var y1=c[best-1]||0,y3=c[best+1]||0,d=2*(2*bc-y1-y3);var sh=d?(y3-y1)/d:0;return sr/(best+sh);}
+var epoch=0;document.addEventListener('visibilitychange',()=>{if(document.hidden){stop();say('')}});window.addEventListener('pagehide',stop);function stop(){epoch++;btn.disabled=false;cancelAnimationFrame(raf);if(st){st.getTracks().forEach(function(t){t.stop()});st=null}btn.textContent='Listen to my guitar (rough draft)';}
+btn.onclick=function(){
+if(st){stop();say('');return}
+if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){say('This viewer does not allow microphone access. Use a phone tuner app instead.');return}
+if(btn.disabled)return;btn.disabled=true;var attempt=++epoch;navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}}).then(function(s){
+if(attempt!==epoch||document.hidden){s.getTracks().forEach(t=>t.stop());return}btn.disabled=false;st=s;btn.textContent='Stop listening';var a=ctx(),src=a.createMediaStreamSource(s),an=a.createAnalyser();an.fftSize=4096;src.connect(an);var buf=new Float32Array(an.fftSize);
+say('Listening. Pluck one string.');
+(function loop(){an.getFloatTimeDomainData(buf);var f=pitch(buf,a.sampleRate);
+if(f>0){var bi=0,bd=1e9;S.forEach(function(x,j){var d=Math.abs(1200*Math.log2(f/x[2]));if(d<bd){bd=d;bi=j}});
+var cents=Math.round(1200*Math.log2(f/S[bi][2])),w=Math.abs(cents)<=8?'In tune':(cents<0?'Too low, tighten':'Too high, loosen');
+say('<div style="font-size:22px;color:#eceff3">'+S[bi][1]+' string: '+w+'</div>'+f.toFixed(1)+' Hz, '+(cents>0?'+':'')+cents+' cents');}
+raf=requestAnimationFrame(loop)})();
+}).catch(function(e){if(attempt!==epoch)return;stop();say('The microphone is blocked here ('+(e&&e.name||'error')+'). Use a phone tuner app instead.')});};
+})();
+</script></body></html>
+<script defer src="offline.js"></script>
