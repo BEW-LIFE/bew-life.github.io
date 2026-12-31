@@ -483,7 +483,7 @@ async function loadState(db,identity,slot,options={}){
       d.base=p.revision
      }
      d.job=null
-     windows=p.target==="windows";outcome=p.status
+     windows=["windows","windows-settings"].includes(p.target)?p.target:false;outcome=p.status
      await commit(entry)
     })
    })
@@ -498,7 +498,7 @@ async function loadState(db,identity,slot,options={}){
    }
    await wire.refresh()
    const next=await status()
-   return next==='current'&&windows?'windows':next==='current'&&outcome==='saved'?'saved':next
+   return next==='current'&&windows?windows:next==='current'&&outcome==='saved'?'saved':next
   })
  }
  return {state,write,step,status}
@@ -566,8 +566,8 @@ async function checkState(){
    return
   }
   if(status==='conflict'){edits.textContent='Both versions kept. Sync paused for review.';return}
-  edits.textContent=status==='windows'?'Synced with Windows':status==='saved'||status==='current'?'Synced with PC preview':status==='pending'?'Changes queued':'Waiting for PC'
-  if(status==='windows')scheduleState(120000)
+  edits.textContent=status==='windows-settings'?'Windows display settings synced. Files and history stay separate.':status==='windows'?'Synced with Windows':status==='saved'||status==='current'?'Synced with PC preview':status==='pending'?'Changes queued':'Waiting for PC'
+  if(status==='windows'||status==='windows-settings')scheduleState(120000)
   if(status==='pending'||status==='waiting for PC')scheduleState(status==='pending'?600:10000)
  }catch{
   if(current===target&&!failed){
