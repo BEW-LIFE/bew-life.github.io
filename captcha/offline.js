@@ -1,0 +1,1 @@
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./worker.js').catch(()=>document.body.prepend('Offline unavailable. Reconnect and reload.'))

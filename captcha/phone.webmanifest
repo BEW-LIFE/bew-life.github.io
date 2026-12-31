@@ -1,0 +1,1 @@
+{"name": "Prove you're human (joke captcha)", "short_name": "Prove you're human (joke captcha)", "display": "standalone", "start_url": "/captcha/", "scope": "/captcha/", "icons": [{"src": "phone-icon.png", "sizes": "256x256", "type": "image/png"}], "id": "/captcha/"}
