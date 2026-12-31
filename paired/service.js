@@ -1,10 +1,47 @@
-const cache='reader-shell-f5a924de4e3bbcd7'
-const urls=["./launch.js", "./a0.html", "./a0.webmanifest", "./a0.png", "./a1.html", "./a1.webmanifest", "./a1.png", "./a10.html", "./a10.webmanifest", "./a10.png", "./a12.html", "./a12.webmanifest", "./a12.png", "./a13.html", "./a13.webmanifest", "./a13.png", "./a14.html", "./a14.webmanifest", "./a14.png", "./a17.html", "./a17.webmanifest", "./a17.png", "./a18.html", "./a18.webmanifest", "./a18.png", "./a19.html", "./a19.webmanifest", "./a19.png", "./a2.html", "./a2.webmanifest", "./a2.png", "./a20.html", "./a20.webmanifest", "./a20.png", "./a21.html", "./a21.webmanifest", "./a21.png", "./a22.html", "./a22.webmanifest", "./a22.png", "./a23.html", "./a23.webmanifest", "./a23.png", "./a24.html", "./a24.webmanifest", "./a24.png", "./a26.html", "./a26.webmanifest", "./a26.png", "./a27.html", "./a27.webmanifest", "./a27.png", "./a28.html", "./a28.webmanifest", "./a28.png", "./a29.html", "./a29.webmanifest", "./a29.png", "./a3.html", "./a3.webmanifest", "./a3.png", "./a30.html", "./a30.webmanifest", "./a30.png", "./a31.html", "./a31.webmanifest", "./a31.png", "./a32.html", "./a32.webmanifest", "./a32.png", "./a33.html", "./a33.webmanifest", "./a33.png", "./a34.html", "./a34.webmanifest", "./a34.png", "./a35.html", "./a35.webmanifest", "./a35.png", "./a36.html", "./a36.webmanifest", "./a36.png", "./a4.html", "./a4.webmanifest", "./a4.png", "./a5.html", "./a5.webmanifest", "./a5.png", "./a6.html", "./a6.webmanifest", "./a6.png", "./a7.html", "./a7.webmanifest", "./a7.png", "./a8.html", "./a8.webmanifest", "./a8.png",'./','./index.html','./life.js','./life.webmanifest','../icon-180.png','../icon-192.png','../icon-512.png'].map(s=>new URL(s,self.registration.scope).href)
-self.addEventListener('install',e=>e.waitUntil(caches.open(cache).then(async c=>{const groups=[urls.filter(u=>/\/(launch\.js|a\d+\.(html|png|webmanifest))$/.test(u)),urls.filter(u=>!(/\/(launch\.js|a\d+\.(html|png|webmanifest))$/.test(u)))]
- const results=await Promise.allSettled(groups.map(group=>c.addAll(group.map(u=>new Request(u,{cache:'reload'})))))
- if(results.every(r=>r.status==='rejected'))throw Error('No shell available')
- await self.skipWaiting()})))
-self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()))
+const slots=["0", "1", "10", "12", "13", "14", "17", "18", "19", "2", "20", "21", "22", "23", "24", "26", "27", "28", "29", "3", "30", "31", "32", "33", "34", "35", "36", "4", "5", "6", "7", "8"]
+const version='3a6779fe3dd870a6'
+const addr=p=>new URL(p,self.registration.scope).href
+const reader=['./','./index.html','./life.js','./life.webmanifest','../icon-180.png','../icon-192.png','../icon-512.png'].map(addr)
+const scripts=addr('./launch.js')
+function group(url){
+ if(reader.includes(url))return 'reader'
+ if(url===scripts)return 'runtime'
+ const m=/\/a(\d+)\.(html|png|webmanifest)$/.exec(url)
+ if(m&&slots.includes(m[1])&&addr('./a'+m[1]+'.'+m[2])===url)return 'app-'+m[1]
+}
+async function store(url){
+ const key=group(url)
+ const c=await caches.open('bew-'+key+'-'+version)
+ const response=await fetch(url,{cache:'no-cache'})
+ if(response.ok&&!response.redirected)await c.put(url,response.clone()).catch(()=>{})
+ return response
+}
+async function warm(url){
+ const k=group(url)
+ if(!k||k==='runtime')return
+ const list=k==='reader'?reader:[scripts,...['html','png','webmanifest'].map(ext=>addr('./a'+k.slice(4)+'.'+ext))]
+ await Promise.allSettled(list.map(store))
+}
+self.addEventListener('install',e=>e.waitUntil(self.skipWaiting()))
+self.addEventListener('activate',e=>e.waitUntil((async()=>{
+ await self.clients.claim()
+ const pages=await self.clients.matchAll({type:'window'})
+ await Promise.allSettled(pages.map(p=>warm(p.url)))
+})()))
 self.addEventListener('fetch',e=>{
- if(e.request.method==='GET'&&urls.includes(e.request.url))e.respondWith(fetch(e.request,{cache:"no-cache"}).catch(async()=> (await (await caches.open(cache)).match(e.request))||new Response('Reconnect to finish updating this app.',{status:503})))
+ const url=e.request.url,k=group(url)
+ if(!k||e.request.method!=='GET')return
+ if(e.request.mode==='navigate'&&k!=='runtime')e.waitUntil(warm(url))
+ e.respondWith(store(url).catch(async()=>{
+  const c=await caches.open('bew-'+k+'-'+version)
+  const hit=await c.match(url)
+  if(hit)return hit
+  for(const name of (await caches.keys()).reverse()){
+   if(name==='reader-shell-f5a924de4e3bbcd7'||name.startsWith('bew-'+k+'-')){
+    const old=await (await caches.open(name)).match(url)
+    if(old)return old
+   }
+  }
+  return new Response('Reconnect to finish updating this app.',{status:503})
+ }))
 })
