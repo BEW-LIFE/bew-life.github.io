@@ -384,6 +384,9 @@ async function paired(){
 // State and pending exchange share one IndexedDB record. Never hold the edit lock across network I/O.
 async function loadState(db,identity,slot,options={}){
  packageRequest(slot,[])
+ const csv=slot==='3'
+ const shared=k=>!csv||/^csvviewer-(files-v1|dark|hand|light-on|sketch-color|sketch-size|book-mode)$/.test(k)
+ const project=o=>Object.fromEntries(Object.entries(o).filter(([k])=>shared(k)))
  const io=options.io||durableSlot(db,'state-'+slot)
  const locks=options.locks||navigator.locks
  const {key,folderId}=identity
@@ -439,7 +442,7 @@ async function loadState(db,identity,slot,options={}){
    if(!equal(state,d.state))throw Error('Reopen app before editing')
    if(v===null)delete d.state[k];else d.state[k]=v
    if(equal(state,d.state))return
-   d.generation++;d.dirty=true
+   if(shared(k)){d.generation++;d.dirty=true}
    await commit(entry)
    if(v===null)delete state[k];else state[k]=v
   })
@@ -451,7 +454,9 @@ async function loadState(db,identity,slot,options={}){
    const {data:start}=await read()
    if(start.conflict)return 'conflict'
    if(start.version&&start.version!==version)throw Error('App version changed')
-   const name='suite/'+slot+'/state/'+version
+   if(csv&&!start.base&&!start.bootstrapped&&!start.job)start.dirty=false
+   if(csv&&start.state['csvviewer-files-idb']==='1')throw Error('File store is incomplete')
+   const name='suite/'+slot+'/state/'+version+(slot==='3'&&!start.dirty?'/files/'+(start.history&&revision(start.historyTag)?start.historyTag:'new'):'')
    let outcome,windows=false
    const wire=exchange({key,folderId,authorizedFetch:options.authorizedFetch||auth.authorizedFetch,locks,reserveReply:true,
     load:async()=>(await read()).data.job,
@@ -468,9 +473,38 @@ async function loadState(db,identity,slot,options={}){
     apply:(result,job)=>lock(async()=>{
      const entry=await read(),d=entry.data
      const p=result.appState
+     if(p?.unchanged===true){
+      if(slot!=='3'||d.sentChange||!d.base||d.base!==p.revision||p.status!=='current'||p.state!==undefined)throw Error('Invalid unchanged response')
+      p.state=d.state
+     }
+     if(slot==='3'&&p?.history&&revision(p.historyTag)){
+      d.history=p.history;d.historyTag=p.historyTag
+     }
      if(d.job?.id!==job.id||d.version!==version||p?.slot!==slot||p.version!==version||
         !valid(p.state)||!(revision(p.revision)||p.revision===''&&!Object.keys(p.state).length)||
         !['current','saved','conflict'].includes(p.status)||!d.sentChange&&p.status!=='current')throw Error('Invalid state reply')
+     if(csv){
+      const device=Object.fromEntries(Object.entries(d.state).filter(([k])=>!shared(k)))
+      p.state={...device,...project(p.state)}
+      if(!d.base&&!d.bootstrapped&&!d.sentChange){
+       d.bootstrapped=true
+       const local=project(d.state),merged={...p.state}
+       let overlaps=false
+       for(const [key,value] of Object.entries(local)){
+        if(!Object.hasOwn(merged,key)||merged[key]===value){merged[key]=value;continue}
+        if(key!=='csvviewer-files-v1'){overlaps=true;break}
+        const a=JSON.parse(merged[key]),b=JSON.parse(value)
+        if(!valid(a)||!valid(b)||Object.keys(b).some(k=>Object.hasOwn(a,k)&&a[k]!==b[k])){overlaps=true;break}
+        if(Object.keys(b).some(k=>!Object.hasOwn(a,k)))merged[key]=JSON.stringify({...a,...b})
+       }
+       if(overlaps){
+        d.conflict={state:p.state,revision:p.revision,local:d.state};d.dirty=true
+       }else{
+        d.dirty=!equal(merged,p.state);d.state=merged;d.base=p.revision
+       }
+       d.job=null;outcome=p.status;await commit(entry);return
+      }
+     }
      const newer=d.generation!==d.sentGeneration
      const same=equal(d.state,p.state)
      if(!same&&(p.status==='conflict'||(!d.sentChange&&newer&&p.revision!==d.base))){
@@ -479,18 +513,18 @@ async function loadState(db,identity,slot,options={}){
      }else{
       if(d.sentChange&&!newer&&!same)throw Error('Write mismatch')
       if(!newer)d.state=p.state
-      d.dirty=newer&&!same
+      d.dirty=newer&&(!same||p.unchanged===true)
       d.base=p.revision
      }
      d.job=null
-     windows=["windows","windows-settings"].includes(p.target)?p.target:false;outcome=p.status
+     windows=["windows","windows-settings","windows-files"].includes(p.target)?p.target:false;outcome=p.status
      await commit(entry)
     })
    })
    if(!start.job){
     const changes=[]
     if(start.dirty){
-     const value=JSON.stringify(start.state)
+     const value=JSON.stringify(project(start.state))
      if(enc.encode(value).length>4500000)throw Error('Saved locally. Too large for sync.')
      changes.push({key:name,base:start.base,value})
     }
@@ -501,7 +535,7 @@ async function loadState(db,identity,slot,options={}){
    return next==='current'&&windows?windows:next==='current'&&outcome==='saved'?'saved':next
   })
  }
- return {state,write,step,status}
+ return {state,write,step,status,history:async()=> (await read()).data.history}
 }
 
 const lifeRules={"tabs":{"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855":[0,"9bc56096ea757f786a231c29df4dbdf6c58d1368d91a734e21a33c7487837895"],"5b08a9dfc2c8dbf86c2b22912bd3d27769ffb766becf61592ffdd0b57ce54ddc":[356,"bbec9a14e503cd23d7dbc05587fe18e89ac73d0b81c757a5e1bc4dbd4282c307"],"e50d6842338ff087684513c41924f3b38e5e9ca50810a292efa5a7d99fa77757":[7,"843f9ada16c32fffe60fd67869af337ce96b3839cbb96b5886df97fdf2ae977a"],"ed6f8e50548aa1e0af8ca8002e33c596e1ca0cb1d54b15072e4c70beb006e8bd":[764,"464308dc44276453ca95f8c225a26ef3652d02f0762f20d7f26be586c148c336"],"8be6c1e197831ca5fc095683b2ef4acdd9fa51f7a9f4b3eaba90dd795847ae5c":[360,"258faf3bb01094dcdd8339d3da8307b792f00db00457e81ac577a976ad54b4c0"]},"books":["0e4f6fda4b1338cdf32aa26b69955773a3acd25abaa4bfc44059654753d31f1f","24139acab8ea774521ff31f434fbb7708552a300bc839495ac0e209e37cbbcc5","3b76d5941036d4a602bab0182cef7ea13f2bde6a623e86af963ebb4c362034fa","67b70edad1250df4f7934640315fd9045d232a6e783ae3e8bbf17b9e650a5357"],"root":"0b55c94483f361ad5024e175dc4091067163f5b7c4ccfce75ff74c805623bd31"}
@@ -566,8 +600,8 @@ async function checkState(){
    return
   }
   if(status==='conflict'){edits.textContent='Both versions kept. Sync paused for review.';return}
-  edits.textContent=status==='windows-settings'?'Windows display settings synced. Files and history stay separate.':status==='windows'?'Synced with Windows':status==='saved'||status==='current'?'Synced with PC preview':status==='pending'?'Changes queued':'Waiting for PC'
-  if(status==='windows'||status==='windows-settings')scheduleState(120000)
+  edits.textContent=status==='windows-files'?'Windows text files and settings synced. Attachments stay separate.':status==='windows-settings'?'Windows display settings synced. Files and history stay separate.':status==='windows'?'Synced with Windows':status==='saved'||status==='current'?'Synced with PC preview':status==='pending'?'Changes queued':'Waiting for PC'
+  if(status==='windows'||status==='windows-settings'||status==='windows-files')scheduleState(120000)
   if(status==='pending'||status==='waiting for PC')scheduleState(status==='pending'?600:10000)
  }catch{
   if(current===target&&!failed){
@@ -663,7 +697,7 @@ async function pump(){
   }
   if(target.returning==='refresh'){}else if(target.returning)trail.pop()
   else if(current&&!(current.slot==='10'&&slot==='10'&&current.file==='index.html'&&anchor&&anchor===current.anchor&&((file==='uber.html'&&anchor.startsWith('uber:'))||(file==='door.html'&&anchor.startsWith('door:')))))trail.push([current.slot,current.anchor,current.file])
-  current=next;pending=null
+  current=next;pending=null;showFileHistory(next)
   if(assets&&apps.options){
    const match=dec.decode(Uint8Array.from(atob(assets['index.html'].split(',')[1].slice(0,8192)),c=>c.charCodeAt(0))).match(/<title>([^<]{1,100})<\/title>/i)
    const option=[...apps.options].find(x=>x.value===slot)
@@ -793,3 +827,103 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('./service.js')
 
 
 startSuite().catch(()=>say('Open this preview from your paired LIFE Home Screen app. Existing data is unchanged.'))
+
+// Keep the history controls outside the untrusted app frame. No network access.
+function showFileHistory(next){
+ const doc=document
+ const triggerId='suite-file-history',panelId=triggerId+'-dialog'
+ doc.getElementById(panelId)?.remove()
+ doc.getElementById(triggerId)?.remove()
+ if(next?.slot!=='3'||typeof next.store?.history!=='function')return
+ const bar=doc.querySelector('header')
+ if(!bar)return
+ function add(parent,tag,text,css){
+  const node=doc.createElement(tag)
+  if(text!==undefined)node.textContent=text
+  if(css)node.style.cssText=css
+  parent.append(node)
+  return node
+ }
+ const open=add(bar,'button','History')
+ open.type='button';open.id=triggerId
+ open.setAttribute('aria-label','History of Windows CSV files')
+ open.setAttribute('aria-haspopup','dialog')
+ open.onclick=async()=>{
+  if(!open.isConnected||doc.getElementById(panelId))return
+  const dlg=add(doc.body,'dialog',undefined,'width:min(94vw,48rem);max-width:none;max-height:84dvh;overflow:auto;color:#f8f1e7;background:#102b29;border:1px solid #55746e;border-radius:18px;padding:16px')
+  dlg.id=panelId;dlg.setAttribute('aria-labelledby',panelId+'-title')
+  const top=add(dlg,'div',undefined,'display:flex;align-items:center;justify-content:space-between;gap:8px')
+  add(top,'h2','Windows CSV history','font:24px Georgia;margin:0').id=panelId+'-title'
+  const close=add(top,'button','Close')
+  close.type='button'
+  let seq=0
+  dlg.onclose=()=>{seq++;dlg.remove();if(open.isConnected)open.focus()}
+  close.onclick=()=>dlg.close()
+  add(dlg,'p','Read-only snapshots from your PC. Times are UTC.','margin:12px 0')
+  const status=add(dlg,'div','Checking saved history…','font-size:14px;color:#ffda9e')
+  status.setAttribute('role','status')
+  function picker(label){
+   const field=add(dlg,'label',label,'display:grid;gap:4px;margin:12px 0;font-size:14px')
+   const select=add(field,'select',undefined,'max-width:100%;width:100%;min-width:0')
+   select.disabled=true
+   return select
+  }
+  const versions=picker('Version'),files=picker('File')
+  const pre=add(dlg,'pre','','white-space:pre;overflow:auto;overscroll-behavior:contain;max-height:40dvh;tab-size:4;font:14px/1.5 ui-monospace,monospace;color:#163633;background:#faf7ef;border-radius:10px;padding:12px;margin:12px 0 0;user-select:text;-webkit-user-select:text')
+  pre.tabIndex=0;pre.hidden=true
+  pre.setAttribute('aria-label','File contents')
+  dlg.showModal();close.focus()
+  try{
+   const snapshot=await next.store.history()
+   if(!dlg.isConnected||!dlg.open)return
+   if(!snapshot||Array.isArray(snapshot.entries)&&!snapshot.entries.length){
+    status.textContent='No Windows snapshots on this device yet.'
+    return
+   }
+   const entries=snapshot.entries
+   if(!Array.isArray(entries)||!entries.every(e=>typeof e?.name==='string'&&typeof e.ref==='string'&&/^[a-f0-9]{64}$/i.test(e.ref)))throw Error()
+   for(const [i,e] of entries.entries())add(versions,'option',e.name).value=String(i)
+   versions.disabled=false;versions.selectedIndex=0
+   versions.onchange=async()=>{
+    const id=++seq
+    const active=()=>dlg.isConnected&&dlg.open&&seq===id
+    files.disabled=true;files.onchange=null;files.replaceChildren()
+    pre.hidden=true;pre.textContent='';status.textContent='Checking this version…'
+    try{
+     const ref=entries[versions.selectedIndex].ref
+     const b64=snapshot.files[ref]
+     if(typeof b64!=='string'||!b64.length||b64.length>5500000)throw Error()
+     const gz=Uint8Array.from(atob(b64),c=>c.charCodeAt(0))
+     const reader=new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip')).getReader()
+     let count=0
+     const chunks=[]
+     while(true){
+      const {value,done}=await reader.read()
+      if(done)break
+      count+=value.byteLength
+      if(count>4000000||!active()){await reader.cancel();throw Error()}
+      chunks.push(value)
+     }
+     const raw=await new Blob(chunks).arrayBuffer()
+     const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',raw)),x=>x.toString(16).padStart(2,'0')).join('')
+     if(hash!==ref.toLowerCase())throw Error()
+     const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw))
+     if(!data||typeof data!=='object'||Array.isArray(data)||!Object.values(data).every(v=>typeof v==='string'))throw Error()
+     if(!active())return
+     const names=Object.keys(data)
+     if(!names.length){status.textContent='No files in this version.';return}
+     for(const [i,name] of names.entries())add(files,'option',name).value=String(i)
+     files.selectedIndex=0;files.disabled=false
+     files.onchange=()=>{
+      if(!active())return
+      const text=data[names[files.selectedIndex]]
+      pre.textContent=text;pre.hidden=!text.length;pre.scrollLeft=pre.scrollTop=0
+      status.textContent=text.length?names.length+(names.length===1?' file':' files')+' in this version.':'This file is empty.'
+     }
+     files.onchange()
+    }catch{if(active())status.textContent='Could not verify this version. Try another snapshot.'}
+   }
+   await versions.onchange()
+  }catch{if(dlg.isConnected&&dlg.open)status.textContent='Could not open saved history.'}
+ }
+}
