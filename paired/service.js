@@ -1,5 +1,5 @@
 const slots=["0", "1", "10", "12", "13", "14", "17", "18", "19", "2", "20", "21", "22", "23", "24", "26", "27", "28", "29", "3", "30", "31", "32", "33", "34", "35", "36", "4", "5", "6", "7", "8"]
-const version='5048d4dc0695d288'
+const version='c3dff1864776ff2c'
 const addr=p=>new URL(p,self.registration.scope).href
 const reader=['./','./index.html','./life.js','./life.webmanifest','../icon-180.png','../icon-192.png','../icon-512.png'].map(addr)
 const scripts=addr('./launch.js')

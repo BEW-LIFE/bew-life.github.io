@@ -656,10 +656,10 @@ async function loadState(db,identity,slot,options={}){
    return true
   })
  }
- const state=(await read()).data.state
+ const initial=(await read()).data,state=initial.state,workout=initial.workout
  const status=async()=>{
   const {data:d}=await read()
-  return d.conflict?'conflict':!equal(state,d.state)?'reopen':d.job?'waiting for PC':d.dirty?'pending':'current'
+  return d.conflict?'conflict':JSON.stringify(d.workout)!==JSON.stringify(workout)||!equal(state,d.state)?'reopen':d.job?'waiting for PC':d.dirty?'pending':'current'
  }
  async function write(k,v){
   if(typeof k!=='string'||k.length>2048||v!==null&&typeof v!=='string')throw Error('Invalid edit')
@@ -678,7 +678,7 @@ async function loadState(db,identity,slot,options={}){
   return locks.request('suite-sync-'+slot,async()=>{
    const version=await (options.version||packageVersion)()
    if(!revision(version))throw Error('Missing app version')
-   const {data:start}=await read()
+   let workoutPending=false;const {data:start}=await read()
    if(start.conflict)return 'conflict'
    if(start.version&&start.version!==version)throw Error('App version changed')
    if(csv&&!start.base&&!start.bootstrapped&&!start.job)start.dirty=false
@@ -699,7 +699,7 @@ async function loadState(db,identity,slot,options={}){
     }),
     apply:(result,job)=>lock(async()=>{
      const entry=await read(),d=entry.data
-     const p=result.appState
+     const p=result.appState; if(p?.workoutPending)workoutPending=true
      if(p?.unchanged===true){
       if(slot!=='3'||d.sentChange||!d.base||d.base!==p.revision||p.status!=='current'||p.state!==undefined)throw Error('Invalid unchanged response')
       p.state=d.state
@@ -710,6 +710,7 @@ async function loadState(db,identity,slot,options={}){
      if(d.job?.id!==job.id||d.version!==version||p?.slot!==slot||p.version!==version||
         !valid(p.state)||!(revision(p.revision)||p.revision===''&&!Object.keys(p.state).length)||
         !['current','saved','conflict'].includes(p.status)||!d.sentChange&&p.status!=='current')throw Error('Invalid state reply')
+     if(['4','32'].includes(slot)&&p.status!=='conflict'&&!d.conflict&&p.workout?.v===1)d.workout=p.workout
      if(csv){
       const device=Object.fromEntries(Object.entries(d.state).filter(([k])=>!shared(k)))
       p.state={...device,...project(p.state)}
@@ -759,10 +760,10 @@ async function loadState(db,identity,slot,options={}){
    }
    await wire.refresh()
    const next=await status()
-   return next==='current'&&windows?windows:next==='current'&&outcome==='saved'?'saved':next
+   return next==='current'&&workoutPending?'workout-wait':next==='current'&&windows?windows:next==='current'&&outcome==='saved'?'saved':next
   })
  }
- return {state,write,step,status,reviewInitial,history:async()=> (await read()).data.history}
+ return {state,workout,write,step,status,reviewInitial,history:async()=> (await read()).data.history}
 }
 
 function allowed(current,m,assets){
@@ -799,6 +800,7 @@ async function checkState(){
   if(current!==target)return
   if(failed)return
   if(target.editSeq!==editSeq&&status!=='conflict'){scheduleState();return}
+  if(status==='workout-wait'){edits.textContent='Settings synced. Workout source pending.';scheduleState(60000);return}
   if(status==='reopen'){
    target.frame.inert=true
    edits.textContent='PC changes received. Reopening…'
@@ -807,7 +809,7 @@ async function checkState(){
    return
   }
   if(status==='conflict'){await showPaused(target);return}
-  edits.textContent=status==='windows-files'?'Windows text files and settings synced. Attachments stay separate.':status==='windows-settings'?'Windows display settings synced. Files and history stay separate.':status==='windows'?'Synced with Windows':status==='saved'||status==='current'?'Synced with PC preview':status==='pending'?'Changes queued':'Waiting for PC'
+  edits.textContent=target.workoutError?'Workout view unavailable. Showing original data.':status==='windows-files'?'Windows text files and settings synced. Attachments stay separate.':status==='windows-settings'?'Windows display settings synced. Files and history stay separate.':status==='windows'?'Synced with Windows':status==='saved'||status==='current'?'Synced with PC preview':status==='pending'?'Changes queued':'Waiting for PC'
   if(status==='windows'||status==='windows-settings'||status==='windows-files')scheduleState(120000)
   if(status==='pending'||status==='waiting for PC')scheduleState(status==='pending'?600:10000)
  }catch{
@@ -895,7 +897,9 @@ async function pump(){
   const next={slot,anchor,file,assets}
   next.store=await loadState(db,identity,slot)
   recoveryControls(next)
-  next.frame=mount(host,assets,next.store.state,anchor,file)
+  let viewAssets=assets
+  try{viewAssets=workoutAssets(slot,assets,next.store.workout)}catch{next.workoutError=true}
+  next.frame=mount(host,viewAssets,next.store.state,anchor,file)
   say('Opened from this device')
   if(target.returning==='refresh'){}else if(target.returning)trail.pop()
   else if(current&&!(current.slot==='10'&&slot==='10'&&current.file==='index.html'&&anchor&&anchor===current.anchor&&((file==='uber.html'&&anchor.startsWith('uber:'))||(file==='door.html'&&anchor.startsWith('door:')))))trail.push([current.slot,current.anchor,current.file])
@@ -1292,4 +1296,38 @@ function recoveryControls(next){
    for(const key of keys.reverse())if(/^pcopy-\d+-[a-f0-9-]{36}$/.test(key))add('button','Imported '+new Date(Number(key.split('-')[1])).toLocaleString(),()=>switchTo(key.slice(1)))
   }catch{msg.textContent='Unable to check saved copies on this device.'}
  }
+}
+
+function workoutAssets(slot,assets,feed){
+ if(!feed||!['4','32'].includes(slot))return assets
+ if(feed.v!==1)throw Error('Unknown workout data')
+ const f=slot==='4'?'runtime.js':'widget.js'
+ const [prefix,code]=assets[f].split(',')
+ let src=dec.decode(Uint8Array.from(atob(code),c=>c.charCodeAt(0)))
+ if(slot==='4'){
+  if(!Array.isArray(feed.edits))throw Error()
+  if(!feed.edits.length)return assets
+  const target='d3.csvParseRows(source.csv).slice(1)'
+  if(src.split(target).length!==2)throw Error()
+  for(const [i,j,v] of feed.edits)if(!Number.isInteger(i)||i<0||i>=10989||!Number.isInteger(j)||j<0||j>10||typeof v!=='string'||/[<>]/.test(v))throw Error()
+  const fn=(rows,recent,edits)=>{
+   const names=['Date','Exercise','Weight','Reps','RPE','Variation','Equipment','Location','Gym','Program','Day']
+   for(const [i,j,v] of edits){
+    rows[i][j]=v
+    if(i<recent.length)recent[i][names[j]]=v
+   }
+   return rows
+  }
+  src=src.replace(target,()=> '('+fn.toString()+')('+target+',source.recent_sets,'+JSON.stringify(feed.edits)+')')
+ }else{
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(feed.day)||!Array.isArray(feed.items)||!feed.items.length)throw Error()
+  for(const [n,sets] of feed.items)if(typeof n!=='string'||/[<>]/.test(n)||!Array.isArray(sets)||!sets.every(pair=>pair.length===2&&pair.every(Number.isFinite)))throw Error()
+  const pos=src.indexOf('const SESSION = '),end=src.indexOf('const SETS = ',pos)
+  if(pos<0||end<pos)throw Error()
+  src=src.slice(0,pos)+'const SESSION = '+JSON.stringify({title:'Legs + Core',from:'From '+feed.day,items:feed.items})+';\n'+src.slice(end)
+ }
+ let bin=''
+ const raw=enc.encode(src)
+ for(let j=0;j<raw.length;j+=10000)bin+=String.fromCharCode(...raw.subarray(j,j+10000))
+ return {...assets,[f]:prefix+','+btoa(bin)}
 }
