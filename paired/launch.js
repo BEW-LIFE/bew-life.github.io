@@ -303,6 +303,97 @@ function durableSlot(db,slot){
  }
 }
 
+const appNames={
+  "0": "Design",
+  "1": "Chip Block",
+  "10": "Index",
+  "12": "Timeline",
+  "13": "Photo Frame",
+  "14": "Ocean",
+  "17": "Records Calendar",
+  "18": "Roulette",
+  "19": "Elevation",
+  "2": "Courses",
+  "20": "Sheets",
+  "21": "Chat",
+  "22": "Transcript Calendar",
+  "23": "Timestamps",
+  "24": "Music",
+  "26": "Activity",
+  "27": "Day Timeline",
+  "28": "My Day",
+  "29": "Training",
+  "3": "CSV Viewer",
+  "30": "Daily Art",
+  "31": "Fun Fact",
+  "32": "Legs + Core",
+  "33": "Water Tracker",
+  "34": "Whiteboard",
+  "35": "Word of the Day",
+  "36": "Workouts",
+  "4": "Displays",
+  "5": "Docs",
+  "6": "Clone",
+  "7": "File Splitter",
+  "8": "Plans"
+}
+const driveFiles='https://www.googleapis.com/drive/v3/files'
+const folderType='application/vnd.google-apps.folder'
+const folderFields='id,name,mimeType,shared,ownedByMe,trashed,appProperties'
+const folderCreate=driveFiles+'?fields='+encodeURIComponent(folderFields)
+const localAppName=()=>document.querySelector('link[rel="manifest"]').getAttribute('href')==='./a'+single+'.webmanifest'?appNames[single]:null
+function ownName(){
+ const label=localAppName()
+ if(!label||!/^[A-Za-z0-9 +]+$/.test(label))throw Error('Invalid app')
+ return 'BEW - '+label+' - '+single
+}
+function ownQuery(){
+ return "'root' in parents and trashed = false and name = '"+ownName()+"' and mimeType = '"+folderType+"'"
+}
+function properties(){
+ return {name:ownName(),mimeType:folderType,appProperties:{bewApp:single,bewSync:'v1'}}
+}
+function verifyOwn(f,pin){
+ if(!f||!/^[\w-]+$/.test(f.id||'')||f.name!==ownName()||f.mimeType!==folderType||f.shared!==false||f.ownedByMe!==true||f.trashed!==false||
+ f.appProperties?.bewApp!==single||f.appProperties?.bewSync!=='v1'||(pin&&pin!==f.id))throw Error('Unverified private app folder')
+ return f.id
+}
+const accountQuery=()=>"'root' in parents and trashed = false and name = 'LIFE Sync' and mimeType = '"+folderType+"'"
+async function resolveOwn(api,pin,oldID){
+ if(!pin){
+  const params=new URLSearchParams({q:accountQuery(),spaces:'drive',fields:'nextPageToken,incompleteSearch,files('+folderFields+')'})
+  const r=await api(driveFiles+'?'+params,{signal:AbortSignal.timeout(25000)})
+  if(!r.ok)throw Error('Cannot check account')
+  const page=await r.json(),root=page.files?.[0]
+  if(page.nextPageToken||page.incompleteSearch||!Array.isArray(page.files)||page.files.length!==1||!root?.id||root.name!=='LIFE Sync'||root.mimeType!==folderType||root.trashed!==false||root.shared!==false||root.ownedByMe!==true||root.appProperties?.lifeProbe!=='v1'||(oldID&&root.id!==oldID))throw Error('Wrong Drive account')
+ }
+ const list=async()=>{
+  const q=new URLSearchParams({q:ownQuery(),spaces:'drive',fields:'nextPageToken,incompleteSearch,files('+folderFields+')'})
+  const response=await api(driveFiles+'?'+q,{signal:AbortSignal.timeout(25000)})
+  if(!response.ok)throw Error('Drive unavailable')
+  const page=await response.json()
+  if(page.nextPageToken||page.incompleteSearch||!Array.isArray(page.files)||page.files.length>1)throw Error('Ambiguous app folder')
+  return page.files[0]
+ }
+ const existing=await list()
+ if(existing||pin)return verifyOwn(existing,pin)
+ const r=await api(folderCreate,{method:'POST',body:JSON.stringify(properties()),signal:AbortSignal.timeout(25000)})
+ if(!r.ok)throw Error('Cannot create private folder')
+ const id=verifyOwn(await r.json())
+ return verifyOwn(await list(),id)
+}
+async function connectFolder(identity){
+ const saved=await database('life-single-v1-'+single,true)
+ try{
+  const io=durableSlot(saved,'connection'),record=await io.read()
+  if(record.session!==identity.session||record.folderId!==identity.folderId)throw Error('Connection changed')
+  const pin=record.driveId||null
+  const driveId=await resolveOwn(auth.authorizedFetch,pin,record.folderId)
+  if(!pin)await io.commit(record,{...record,driveId})
+  identity.driveId=driveId
+ }finally{saved.close()}
+}
+
 const {exchange}=(()=>{
 const base='https://www.googleapis.com/drive/v3/files'
 const upload='https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id'
@@ -325,7 +416,8 @@ async function openReply(key,bytes,job){
 // apply must merge against current drafts, retain conflicts, and clear the job atomically.
 function exchange({key,folderId,authorizedFetch,load,save,apply,reserveReply=false,locks=navigator.locks}){
  if(!safe(folderId)||key.extractable)throw Error('Pairing required')
- const locked=fn=>locks.request('life-drive-exchange',fn)
+ const oldFolder=folderId
+ const locked=fn=>locks.request('app-drive-'+single,fn)
  const get=async url=>{
    const r=await authorizedFetch(url,{cache:'no-store',signal:AbortSignal.timeout(30000)})
    if(!r.ok)throw Error('Drive unavailable '+r.status)
@@ -335,13 +427,30 @@ function exchange({key,folderId,authorizedFetch,load,save,apply,reserveReply=fal
    if(await load())throw Error('Keep newer drafts until previous reply arrives')
    const id=crypto.randomUUID(),bytes=await seal(key,{id,payload})
    if(bytes.length>33554432)throw Error('Request too large')
-   await save({id,bytes,folderId})
+   if(!safe(identity?.driveId))throw Error('App folder required')
+   await save({id,bytes,folderId:identity.driveId})
    return id
  })
  const refresh=()=>locked(async()=>{
    let job=await load()
    if(!job)return 'idle'
-   if(job.folderId!==folderId||!safe(job.id))throw Error('Wrong folder or request')
+   if(!safe(identity?.driveId)||!safe(job.id))throw Error('App folder required')
+   if(job.folderId!==identity.driveId){
+    if(job.folderId!==oldFolder||!safe(oldFolder))throw Error('Wrong folder')
+    if(!job.sent){
+     if(job.remote){
+      if(!safe(job.remote)||!job.reserved||!safe(job.replyId))throw Error('Check original request')
+      const previous=await authorizedFetch(base+'/'+job.remote+'?alt=media',{cache:'no-store',signal:AbortSignal.timeout(30000)})
+      if(previous.ok){
+       if(await hash(await previous.arrayBuffer())!==await hash(job.bytes))throw Error('Previous request changed')
+       job={...job,sent:true}
+      }else if(previous.status!==404)throw Error('Cannot check previous delivery')
+     }
+     if(!job.sent)job={id:job.id,bytes:job.bytes,folderId:identity.driveId}
+     await save(job)
+    }
+   }
+   const folderId=job.folderId
    async function send(field,saved,suffix,content){
    if(!job[field]){
      const {ids}=await (await get(base+'/generateIds?count=1&space=drive')).json()
@@ -443,20 +552,21 @@ function createDriveAuth({clientId, env = globalThis}) {
     const list = url.pathname === '/drive/v3/files' &&
       keys.every(k => ['q','fields','pageSize','spaces','pageToken'].includes(k)) &&
       (/^'[\w-]+' in parents and trashed = false(?: and name = '(?:[\w-]+\.lifereply)')?$/.test(url.searchParams.get('q')) ||
-       url.searchParams.get('q')==="'root' in parents and trashed = false and name = 'LIFE Sync' and mimeType = 'application/vnd.google-apps.folder'")
+       [ownQuery(),accountQuery()].includes(url.searchParams.get('q')))
+    const create=method==='POST'&&input===folderCreate&&body===JSON.stringify(properties())
     const media = /^\/drive\/v3\/files\/[\w-]+$/.test(url.pathname) && url.search === '?alt=media'
     const generate = url.pathname === '/drive/v3/files/generateIds' && url.search === '?count=1&space=drive'
     const upload = url.pathname === '/upload/drive/v3/files' && url.search === '?uploadType=multipart&fields=id' &&
       method === 'POST' && body instanceof Blob && /^multipart\/related; boundary=[\w-]{1,70}$/.test(body.type)
     const read = method === 'GET' && body === undefined && (list || media || generate)
     if (url.origin !== 'https://www.googleapis.com' || url.username || url.password || url.hash ||
-        keys.length !== new Set(keys).size || !(read || upload))
+        keys.length !== new Set(keys).size || !(read || upload || create))
       throw new Error('Unsupported Drive request')
     if (!isConnected()) return new Response(null,{status:401})
     const current = token
     const response = await env.fetch(url.href, {
       method, body, signal, redirect:'error', credentials:'omit', cache:'no-store',
-      referrerPolicy:'no-referrer', headers:{Authorization:'Bearer ' + current}
+      referrerPolicy:'no-referrer', headers:{...(create?{'Content-Type':'application/json'}:{}),Authorization:'Bearer ' + current}
     })
     if (token !== current || !isConnected()) return new Response(null,{status:401})
     if (response.status === 401) disconnect()
@@ -484,7 +594,7 @@ async function loadState(db,identity,slot,options={}){
  const csv=slot==='3'
  const shared=k=>!csv||/^csvviewer-(files-v1|dark|hand|light-on|sketch-color|sketch-size|book-mode)$/.test(k)
  const project=o=>Object.fromEntries(Object.entries(o).filter(([k])=>shared(k)))
- const io=options.io||durableSlot(db,'state-'+slot)
+ const io=options.io||durableSlot(db,legacyMode||'state-'+slot)
  const locks=options.locks||navigator.locks
  const {key,folderId}=identity
  const tag=folderId+'/'+slot
@@ -497,6 +607,7 @@ async function loadState(db,identity,slot,options={}){
  async function read(){
   const row=await io.read()
   let data
+  if(legacyMode&&!row.body)throw Error('Missing recovery copy')
   if(row.format===2){
    data=await decrypt('suite-state-v2/',row.iv,row.body)
    if(data.revision!==row.revision)throw Error('Wrong state revision')
@@ -671,6 +782,7 @@ function scheduleState(delay=400){
 async function checkState(){
  const target=current
  if(!target?.store||failed||document.hidden)return
+ if(legacyMode){edits.textContent='Recovery copy · edits stay on this device';return}
  if(working||checking||exiting){scheduleState(1000);return}
  checking=true
  try{
@@ -782,6 +894,7 @@ async function pump(){
   if(!await flush()){say('Keep this screen open. Could not confirm edits.');return}
   const next={slot,anchor,file,assets}
   next.store=await loadState(db,identity,slot)
+  recoveryControls(next)
   next.frame=mount(host,assets,next.store.state,anchor,file)
   say('Opened from this device')
   if(target.returning==='refresh'){}else if(target.returning)trail.pop()
@@ -846,6 +959,7 @@ drive.onclick=async()=>{
  connecting=true;controls()
  try{
   await auth.connect()
+  try{await connectFolder(identity)}catch{auth.disconnect();say('Cannot verify the private app folder. Check Drive and reconnect.');return}
   say(current||pending?'Connected. Checking for PC changes.':'Connected. Opening app…')
   pump();scheduleState()
  }catch{say('Drive connection cancelled or unavailable.')}
@@ -917,18 +1031,11 @@ async function standaloneIdentity(){
    busy=true;submit.disabled=true;input.disabled=true
    try{
     if(!auth.isConnected())await auth.connect()
-    problem='Could not reach Google Drive. Check your connection and retry.'
-    const q="'root' in parents and trashed = false and name = 'LIFE Sync' and mimeType = 'application/vnd.google-apps.folder'"
-    const params=new URLSearchParams({q,spaces:'drive',fields:'nextPageToken,incompleteSearch,files(id,shared,ownedByMe,appProperties)'})
-    const res=await auth.authorizedFetch('https://www.googleapis.com/drive/v3/files?'+params)
-    if(!res.ok)throw Error()
-    const page=await res.json(),f=page.files?.[0]
-    problem='Could not verify a single private LIFE Sync folder.'
-    if(!page.files?.length){auth.disconnect();say('No LIFE Sync folder found. Connect with the same Google account as LIFE.');return}
-    if(page.nextPageToken||page.incompleteSearch||page.files?.length!==1||f.shared!==false||f.ownedByMe!==true||f.appProperties?.lifeProbe!=='v1'||!f.id||!/^[\w-]+$/.test(f.id))throw Error()
+    problem='Cannot verify the private app folder. Check Drive and reconnect.'
+    const f={id:await resolveOwn(auth.authorizedFetch)}
     const key=await crypto.subtle.importKey('raw',raw.slice(1,33),'AES-GCM',false,['encrypt','decrypt'])
-    const pair={key,folderId:f.id}
-    pair.confirm=async()=>{await io.commit(existing,{key,folderId:f.id,session:pair.session});delete pair.confirm;saved.close()};pair.session=Array.from(hash.slice(0,16)).join("-")
+    const pair={key,folderId:f.id,driveId:f.id}
+    pair.confirm=async()=>{await io.commit(existing,{key,folderId:f.id,driveId:f.id,session:pair.session});delete pair.confirm;saved.close()};pair.session=Array.from(hash.slice(0,16)).join("-")
     raw.fill(0);input.value='';panel.remove();resolve(pair)
    }catch{say(problem)}
    finally{busy=false;input.disabled=false;submit.disabled=false}
@@ -1091,3 +1198,98 @@ function showFileHistory(next){
  for(const item of [host,document.querySelector('#status'),document.querySelector('#edits')])watch.observe(item,{childList:true,subtree:true,characterData:true})
  update()
 })()
+
+const legacyMode=/^#copy-\d+-[a-f0-9-]{36}$/.test(location.hash)?location.hash.slice(1):''
+async function oldRead(file,code,slot){
+ if(!file||!/^[\w-]{32}$/.test(code))throw Error()
+ const prefix=new DataView(await file.slice(0,11).arrayBuffer())
+ if(dec.decode(new Uint8Array(prefix.buffer,0,7))!=='PHONE01')throw Error()
+ const start=11+prefix.getUint32(7)
+ if(start>65536)throw Error()
+ const index=JSON.parse(await file.slice(11,start).text())
+ if(!Object.hasOwn(index,slot))return null
+ const [offset,len]=index[slot]
+ if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(len)||offset<0||len<28||start+offset+len>file.size)throw Error()
+ const body=new Uint8Array(await file.slice(start+offset,start+offset+len).arrayBuffer())
+ const key=await crypto.subtle.importKey('raw',Uint8Array.from(atob(code.replaceAll('-','+').replaceAll('_','/')),c=>c.charCodeAt(0)),'AES-GCM',false,['decrypt'])
+ const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:body.slice(0,12),additionalData:enc.encode('phone-copy-v1/'+slot)},key,body.slice(12))
+ const {data,date}=JSON.parse(dec.decode(raw)),s=data.state
+ if(!s||typeof s!=='object'||Array.isArray(s)||!Object.keys(s).every(k=>k.length<=2048&&typeof s[k]==='string')||!Number.isSafeInteger(date))throw Error()
+ return {state:s,history:data.history,source:data,date}
+}
+async function oldWrite(io,pair,slot,copy,promote=false){
+ const row=await io.read()
+ if(row.body||row.revision!==0||Object.keys(row).length!==1)throw Error()
+ const iv=crypto.getRandomValues(new Uint8Array(12))
+ const data={state:copy.state,history:copy.history,recovery:copy.source,revision:1,base:'',generation:1,dirty:promote}
+ const body=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode('suite-state-v2/'+pair.folderId+'/'+slot)},pair.key,enc.encode(JSON.stringify(data)))
+ await io.commit(row,{format:2,iv,body})
+}
+function recoveryControls(next){
+ document.getElementById('oldButton')?.remove()
+ const button=document.createElement('button')
+ button.id='oldButton';button.textContent=legacyMode?'Recovery · offline':'Recover phone save'
+ if(!legacyMode){
+  const css=document.createElement('style')
+  css.textContent='body.appCompact #oldButton{display:none}'
+  if(!document.getElementById('oldCSS')){css.id='oldCSS';document.head.append(css)}
+ }
+ document.querySelector('header').append(button)
+ button.onclick=async()=>{
+  const dlg=document.createElement('dialog')
+  dlg.style.cssText='max-width:min(95vw,420px);background:#143735;color:white;border:0;border-radius:16px;font:16px system-ui'
+  document.body.append(dlg);dlg.onclose=()=>dlg.remove();dlg.showModal()
+  function add(tag,text,fn){
+   const node=document.createElement(tag);node.textContent=text;node.style.cssText='display:block;margin:12px 0;max-width:100%;font-size:16px'
+   if(fn)node.onclick=fn
+   dlg.append(node);return node
+  }
+  add('button','Close',()=>dlg.close())
+  const msg=add('p',legacyMode?'This copy stays on this device. Your regular save is separate.':'Use the encrypted file and code from LIFE. Imports open separately and stay offline.')
+  async function switchTo(id,promote=false){
+   if(failed||working||exiting||checking||pending||next!==current){msg.textContent='Wait for saving or sync to finish and try again.';return}
+   exiting=true
+   try{
+    if(!await flush())throw Error()
+    if(promote){
+     await navigator.locks.request('suite-sync-'+single,()=>navigator.locks.request('suite-edit-'+single,async()=>{
+      if(await current.store.status()!=='current'&&await current.store.status()!=='pending')throw Error()
+      await oldWrite(durableSlot(db,'state-'+single),identity,single,{state:current.store.state,history:await current.store.history()},true)
+     }))
+    }
+    history.replaceState(null,'',location.pathname+location.search+(id?'#'+id:''))
+    location.reload()
+   }catch{exiting=false;next.frame.inert=false;msg.textContent='Could not switch safely. Both copies are kept.'}
+  }
+  try{
+   if(legacyMode){
+    add('button','Return to regular save',()=>switchTo(''))
+    const regular=await durableSlot(db,'state-'+single).read()
+    if(!regular.revision&&!regular.body)add('button','Use as first regular save',()=>{
+     if(confirm('Use this copy as your first regular save? It can sync to the PC. The offline copy will remain.'))switchTo('',true)
+    })
+    else add('p','A regular save already exists. No automatic merge or replacement.')
+    return
+   }
+   const file=add('input','');file.type='file';file.setAttribute('aria-label','Encrypted phone saves')
+   const code=add('input','');code.placeholder='Paste recovery code';code.type='password';code.autocomplete='off'
+   const action=add('button','Import offline copy',async()=>{
+    action.disabled=true
+    try{
+     const copy=await oldRead(file.files[0],code.value.trim(),single)
+     if(!copy){msg.textContent='No save for this app in that file.';action.disabled=false;return}
+     const id='copy-'+Date.now()+'-'+crypto.randomUUID()
+     await oldWrite(durableSlot(db,id),identity,single,copy)
+     code.value='';msg.textContent='Saved separately. Backup created '+new Date(copy.date).toLocaleString()+'.'
+     action.remove();file.remove();code.remove()
+     add('button','Open imported copy',()=>switchTo(id))
+    }catch{msg.textContent='Check the file, recovery code and available space. Your regular save is unchanged.';action.disabled=false}
+   })
+   const keys=await new Promise((ok,no)=>{
+    const q=db.transaction('packages').objectStore('packages').getAllKeys(IDBKeyRange.bound('pcopy-','pcopy-\uffff'))
+    q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)
+   })
+   for(const key of keys.reverse())if(/^pcopy-\d+-[a-f0-9-]{36}$/.test(key))add('button','Imported '+new Date(Number(key.split('-')[1])).toLocaleString(),()=>switchTo(key.slice(1)))
+  }catch{msg.textContent='Unable to check saved copies on this device.'}
+ }
+}

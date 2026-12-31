@@ -327,23 +327,6 @@ async function lifeHash(s){
  const b=await crypto.subtle.digest('SHA-256',enc.encode(s))
  return Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('')
 }
-async function lifeSend(key,kind,anchor){
- const iv=crypto.getRandomValues(new Uint8Array(12)),id='suite-route-v1/'+kind
- const body=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(id)},key,enc.encode(JSON.stringify({anchor,at:Date.now()})))
- sessionStorage.setItem(id,JSON.stringify([...iv,...new Uint8Array(body)]))
-}
-async function lifeTake(key,kind){
- try{
-  const id='suite-route-v1/'+kind,t=sessionStorage.getItem(id)
-  if(!t)return null
-  sessionStorage.removeItem(id)
-  if(t.length>1024)return null
-  const bytes=new Uint8Array(JSON.parse(t))
-  const {anchor,at}=JSON.parse(dec.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12),additionalData:enc.encode(id)},key,bytes.slice(12))))
-  return typeof anchor==='string'&&Number.isSafeInteger(at)&&Math.abs(Date.now()-at)<180000?anchor:null
- }catch{return null}
-}
-
 async function boot(){
  const asset=n=>read(files[n]),html=new DOMParser().parseFromString(dec.decode(await asset('index.html')),'text/html')
  html.querySelectorAll('script').forEach(x=>x.remove())
@@ -359,17 +342,10 @@ async function boot(){
  #cr .workspace{flex-direction:column}#crlist{width:100%;max-height:22vh;flex-shrink:0}#cr .tools{max-height:24vh;overflow:auto}#cr .tools>*{max-width:100%}#cr .stream{padding:6px}#cr .entry{padding:10px}#cr .top{padding:8px}#cr .top strong{font-size:16px}#cr{height:96dvh}input{font-size:16px}}
  `;document.head.append(style)
  let frame=document.createElement('div');frame.id='frame';frame.append(...html.body.children)
- document.body.innerHTML='<div id=strip><button id=menu>☰ LIFE</button><button id=suite type=button>Apps</button><button hidden id=reopen>Update ready · reopen</button><button id=ss></button></div><dialog id=panel></dialog>'
+ document.body.innerHTML='<div id=strip><button id=menu>☰ LIFE</button><button hidden id=reopen>Update ready · reopen</button><button id=ss></button></div><dialog id=panel></dialog>'
  document.body.append(frame)
  $('#menu').onclick=()=>document.body.classList.toggle('menu')
  $('nav').addEventListener('click',e=>{if(e.target.closest('button'))document.body.classList.remove('menu')})
- $('#suite').onclick=async()=>{
-  if(!window.lifeView||window.lifeView.editingKey()||failed||writing||waiting){
-   $('#suite').textContent='Finish edits or retry';setTimeout(()=>{$('#suite').textContent='Apps'},2000);return
-  }
-  await queue
-  if(!failed&&!writing&&!waiting&&!window.lifeView.editingKey())location.assign('./apps.html')
- }
  $('#reopen').onclick=()=>{if(!window.lifeView.editingKey()&&!failed&&!writing)queue.then(()=>{if(!failed)location.reload()})}
  window.loadArchive=async t=>{try{await script(await asset('records-data.js'));t.onload()}catch{t.onerror()}}
  await script(await asset('library.js'))
@@ -393,6 +369,7 @@ async function boot(){
   panel.close()
   try{if(!auth.isConnected()&&!await reconnect()){label='Loading sign-in · tap again';show();return}nextCheck=0;sync()}catch{label='Reconnect Drive';show()}
  })
+ add('button','Recover old phone saves',()=>exportOld(panel))
  add('button','Done',()=>panel.close())
  for(let [k,r] of Object.entries(box))if(r.conflict){
  add('h4',lifeView.title(k));add('pre','Phone\n'+lifeView.plain(r.value));add('pre','PC\n'+lifeView.plain(r.conflict.value))
@@ -414,19 +391,6 @@ async function boot(){
   }
   return found
  }
- const route=await lifeTake(secret,'reader')
- if(route!==null){
-  let i=await resolveTab(route)
-  const fallback=i<0
-  if(fallback)i=await resolveTab('')
-  if(i>=0)window.lifeView.jumpAt(i)
-  if(fallback){
-   const note=document.createElement('button')
-   note.textContent='Archived tab unavailable ? dismiss'
-   note.onclick=()=>note.remove()
-   $('#strip').append(note)
-  }
- }
  const rootDoc=docs.find(d=>d.folder==='LIFE'&&d.pos===0)
  if(rootDoc&&await lifeHash(rootDoc.id.split(':')[0])===lifeRules.root){
   const items=new Map()
@@ -437,7 +401,7 @@ async function boot(){
     if(fragment&&slug===rootDoc.id.split(':')[0]){
      const i=await resolveTab(fragment)
      if(i>=0)items.set(raw,{i})
-    }else if(!fragment&&lifeRules.books.includes(await lifeHash(slug)))items.set(raw,{slug})
+    }
    }
   }
   frame.addEventListener('click',async e=>{
@@ -445,13 +409,6 @@ async function boot(){
    if(!dest||window.lifeView.editingKey())return
    e.preventDefault();e.stopPropagation()
    if(dest.i!==undefined){window.lifeView.jumpAt(dest.i);return}
-   try{
-    await queue
-    if(failed||writing||waiting||window.lifeView.editingKey())throw Error()
-    await lifeSend(secret,'docs',dest.slug)
-    if(failed||writing||waiting||window.lifeView.editingKey()){sessionStorage.removeItem('suite-route-v1/docs');throw Error()}
-    location.assign('./apps.html')
-   }catch{label='Finish saving and retry';show()}
   },true)
  }
 
@@ -602,3 +559,74 @@ navigator.locks.request('life-private-reader',{ifAvailable:true},async lock=>{
  if(!lock)return say('Close the other LIFE window to continue.')
  await start();await new Promise(()=>{})
 }).catch(()=>say('Unable to open local storage. Keep your saved data and reopen LIFE.'))
+
+async function oldBundle(rows,identity){
+ const raw=crypto.getRandomValues(new Uint8Array(24))
+ const code=btoa(String.fromCharCode(...raw)).replaceAll('+','-').replaceAll('/','_')
+ const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt'])
+ raw.fill(0)
+ const parts=[],index={},date=Date.now()
+ let size=0
+ for(const [slot,row] of rows){
+  if(!row.body||![undefined,1,2].includes(row.format))throw Error()
+  const name='suite-state-v'+(row.format||1)+'/'+identity.folderId+'/'+slot
+  const bytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:row.iv,additionalData:enc.encode(name)},identity.key,row.body)
+  const parsed=JSON.parse(dec.decode(bytes))
+  if(row.format===2&&parsed.revision!==row.revision)throw Error()
+  const data=row.format===2?parsed:{state:parsed}
+  const iv=crypto.getRandomValues(new Uint8Array(12))
+  const body=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode('phone-copy-v1/'+slot)},key,enc.encode(JSON.stringify({date,data})))
+  parts.push(iv,body)
+  index[slot]=[size,12+body.byteLength]
+  size+=12+body.byteLength
+ }
+ const header=enc.encode(JSON.stringify(index))
+ const length=new DataView(new ArrayBuffer(4))
+ length.setUint32(0,header.length)
+ return {code,blob:new Blob(['PHONE01',length,header,...parts],{type:'application/octet-stream'})}
+}
+async function exportOld(panel){
+ const view=document.createElement('div')
+ panel.querySelector('#oldExport')?.remove()
+ view.id='oldExport';panel.prepend(view)
+ view.textContent='Checking this device…'
+ try{
+  const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(identity.folderId)))
+  const old=await new Promise((ok,no)=>{
+   const req=indexedDB.open('life-suite-v1-'+Array.from(hash).join('-'))
+   let absent=false
+   req.onupgradeneeded=()=>{absent=true;req.transaction.abort()}
+   req.onerror=()=>absent?ok(null):no(req.error)
+   req.onsuccess=()=>ok(req.result)
+  })
+  const rows=[]
+  if(old)try{
+   await new Promise((ok,no)=>{
+    const tx=old.transaction('packages','readonly')
+    const q=tx.objectStore('packages').openCursor(IDBKeyRange.bound('pstate-','pstate-\uffff'))
+    q.onsuccess=()=>{
+     const cursor=q.result
+     if(!cursor)return
+     if(/^pstate-\d+$/.test(cursor.key))rows.push([cursor.key.slice(7),cursor.value])
+     cursor.continue()
+    }
+    tx.oncomplete=ok;tx.onabort=()=>no(tx.error)
+   })
+  }finally{old.close()}
+  if(!rows.length){view.textContent='No old saves found here. Open LIFE from the original Home Screen icon.';return}
+  const {code,blob}=await oldBundle(rows,identity)
+  if(!view.isConnected||!panel.open)return
+  view.textContent='Save this code separately. In each standalone app, open Sync → Recover phone save and choose this file. Keep LIFE installed.'
+  const field=document.createElement('input')
+  field.readOnly=true;field.value=code;field.style.cssText='display:block;width:100%;font:16px monospace;padding:8px'
+  field.onclick=()=>field.select()
+  const copy=document.createElement('button')
+  copy.textContent='Copy code'
+  copy.onclick=async()=>{try{await navigator.clipboard.writeText(code);copy.textContent='Copied'}catch{field.select();copy.textContent='Select and copy manually'}}
+  const save=document.createElement('a')
+  save.href=URL.createObjectURL(blob);save.download='Phone-saves-'+Date.now()+'.bin'
+  save.textContent='Save encrypted file ('+rows.length+')';save.style.color='inherit'
+  panel.addEventListener('close',()=>URL.revokeObjectURL(save.href),{once:true})
+  view.append(field,copy,save)
+ }catch{view.textContent='Could not prepare the full backup. Keep LIFE installed and try again.'}
+}
