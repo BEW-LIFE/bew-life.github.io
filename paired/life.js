@@ -322,7 +322,7 @@ window.phoneStore={getItem:k=>box[k]?.value??null,setItem(k,value){
 function script(bytes){
  return new Promise((ok,no)=>{let s=document.createElement('script');s.src=URL.createObjectURL(new Blob([bytes],{type:'text/javascript'}));s.onload=()=>{URL.revokeObjectURL(s.src);ok()};s.onerror=no;document.head.append(s)})
 }
-const lifeRules={"tabs":{"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855":[0,"9bc56096ea757f786a231c29df4dbdf6c58d1368d91a734e21a33c7487837895"],"5b08a9dfc2c8dbf86c2b22912bd3d27769ffb766becf61592ffdd0b57ce54ddc":[356,"bbec9a14e503cd23d7dbc05587fe18e89ac73d0b81c757a5e1bc4dbd4282c307"],"e50d6842338ff087684513c41924f3b38e5e9ca50810a292efa5a7d99fa77757":[7,"843f9ada16c32fffe60fd67869af337ce96b3839cbb96b5886df97fdf2ae977a"],"ed6f8e50548aa1e0af8ca8002e33c596e1ca0cb1d54b15072e4c70beb006e8bd":[764,"464308dc44276453ca95f8c225a26ef3652d02f0762f20d7f26be586c148c336"],"8be6c1e197831ca5fc095683b2ef4acdd9fa51f7a9f4b3eaba90dd795847ae5c":[360,"258faf3bb01094dcdd8339d3da8307b792f00db00457e81ac577a976ad54b4c0"]},"books":["0e4f6fda4b1338cdf32aa26b69955773a3acd25abaa4bfc44059654753d31f1f","24139acab8ea774521ff31f434fbb7708552a300bc839495ac0e209e37cbbcc5","3b76d5941036d4a602bab0182cef7ea13f2bde6a623e86af963ebb4c362034fa","67b70edad1250df4f7934640315fd9045d232a6e783ae3e8bbf17b9e650a5357"],"root":"0b55c94483f361ad5024e175dc4091067163f5b7c4ccfce75ff74c805623bd31"}
+const lifeRules={"tabs":{"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855":[0,"9bc56096ea757f786a231c29df4dbdf6c58d1368d91a734e21a33c7487837895"],"5b08a9dfc2c8dbf86c2b22912bd3d27769ffb766becf61592ffdd0b57ce54ddc":[356,"bbec9a14e503cd23d7dbc05587fe18e89ac73d0b81c757a5e1bc4dbd4282c307"],"e50d6842338ff087684513c41924f3b38e5e9ca50810a292efa5a7d99fa77757":[7,"843f9ada16c32fffe60fd67869af337ce96b3839cbb96b5886df97fdf2ae977a"],"ed6f8e50548aa1e0af8ca8002e33c596e1ca0cb1d54b15072e4c70beb006e8bd":[764,"464308dc44276453ca95f8c225a26ef3652d02f0762f20d7f26be586c148c336"],"8be6c1e197831ca5fc095683b2ef4acdd9fa51f7a9f4b3eaba90dd795847ae5c":[360,"258faf3bb01094dcdd8339d3da8307b792f00db00457e81ac577a976ad54b4c0"]},"root":"0b55c94483f361ad5024e175dc4091067163f5b7c4ccfce75ff74c805623bd31"}
 async function lifeHash(s){
  const b=await crypto.subtle.digest('SHA-256',enc.encode(s))
  return Array.from(new Uint8Array(b),v=>v.toString(16).padStart(2,'0')).join('')
@@ -369,7 +369,6 @@ async function boot(){
   panel.close()
   try{if(!auth.isConnected()&&!await reconnect()){label='Loading sign-in · tap again';show();return}nextCheck=0;sync()}catch{label='Reconnect Drive';show()}
  })
- add('button','Recover old phone saves',()=>exportOld(panel))
  add('button','Done',()=>panel.close())
  for(let [k,r] of Object.entries(box))if(r.conflict){
  add('h4',lifeView.title(k));add('pre','Phone\n'+lifeView.plain(r.value));add('pre','PC\n'+lifeView.plain(r.conflict.value))
@@ -559,74 +558,3 @@ navigator.locks.request('life-private-reader',{ifAvailable:true},async lock=>{
  if(!lock)return say('Close the other LIFE window to continue.')
  await start();await new Promise(()=>{})
 }).catch(()=>say('Unable to open local storage. Keep your saved data and reopen LIFE.'))
-
-async function oldBundle(rows,identity){
- const raw=crypto.getRandomValues(new Uint8Array(24))
- const code=btoa(String.fromCharCode(...raw)).replaceAll('+','-').replaceAll('/','_')
- const key=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt'])
- raw.fill(0)
- const parts=[],index={},date=Date.now()
- let size=0
- for(const [slot,row] of rows){
-  if(!row.body||![undefined,1,2].includes(row.format))throw Error()
-  const name='suite-state-v'+(row.format||1)+'/'+identity.folderId+'/'+slot
-  const bytes=await crypto.subtle.decrypt({name:'AES-GCM',iv:row.iv,additionalData:enc.encode(name)},identity.key,row.body)
-  const parsed=JSON.parse(dec.decode(bytes))
-  if(row.format===2&&parsed.revision!==row.revision)throw Error()
-  const data=row.format===2?parsed:{state:parsed}
-  const iv=crypto.getRandomValues(new Uint8Array(12))
-  const body=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode('phone-copy-v1/'+slot)},key,enc.encode(JSON.stringify({date,data})))
-  parts.push(iv,body)
-  index[slot]=[size,12+body.byteLength]
-  size+=12+body.byteLength
- }
- const header=enc.encode(JSON.stringify(index))
- const length=new DataView(new ArrayBuffer(4))
- length.setUint32(0,header.length)
- return {code,blob:new Blob(['PHONE01',length,header,...parts],{type:'application/octet-stream'})}
-}
-async function exportOld(panel){
- const view=document.createElement('div')
- panel.querySelector('#oldExport')?.remove()
- view.id='oldExport';panel.prepend(view)
- view.textContent='Checking this device…'
- try{
-  const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(identity.folderId)))
-  const old=await new Promise((ok,no)=>{
-   const req=indexedDB.open('life-suite-v1-'+Array.from(hash).join('-'))
-   let absent=false
-   req.onupgradeneeded=()=>{absent=true;req.transaction.abort()}
-   req.onerror=()=>absent?ok(null):no(req.error)
-   req.onsuccess=()=>ok(req.result)
-  })
-  const rows=[]
-  if(old)try{
-   await new Promise((ok,no)=>{
-    const tx=old.transaction('packages','readonly')
-    const q=tx.objectStore('packages').openCursor(IDBKeyRange.bound('pstate-','pstate-\uffff'))
-    q.onsuccess=()=>{
-     const cursor=q.result
-     if(!cursor)return
-     if(/^pstate-\d+$/.test(cursor.key))rows.push([cursor.key.slice(7),cursor.value])
-     cursor.continue()
-    }
-    tx.oncomplete=ok;tx.onabort=()=>no(tx.error)
-   })
-  }finally{old.close()}
-  if(!rows.length){view.textContent='No old saves found here. Open LIFE from the original Home Screen icon.';return}
-  const {code,blob}=await oldBundle(rows,identity)
-  if(!view.isConnected||!panel.open)return
-  view.textContent='Save this code separately. In each standalone app, open Sync → Recover phone save and choose this file. Keep LIFE installed.'
-  const field=document.createElement('input')
-  field.readOnly=true;field.value=code;field.style.cssText='display:block;width:100%;font:16px monospace;padding:8px'
-  field.onclick=()=>field.select()
-  const copy=document.createElement('button')
-  copy.textContent='Copy code'
-  copy.onclick=async()=>{try{await navigator.clipboard.writeText(code);copy.textContent='Copied'}catch{field.select();copy.textContent='Select and copy manually'}}
-  const save=document.createElement('a')
-  save.href=URL.createObjectURL(blob);save.download='Phone-saves-'+Date.now()+'.bin'
-  save.textContent='Save encrypted file ('+rows.length+')';save.style.color='inherit'
-  panel.addEventListener('close',()=>URL.revokeObjectURL(save.href),{once:true})
-  view.append(field,copy,save)
- }catch{view.textContent='Could not prepare the full backup. Keep LIFE installed and try again.'}
-}
