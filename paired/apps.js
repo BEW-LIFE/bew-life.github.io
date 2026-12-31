@@ -500,7 +500,7 @@ async function loadState(db,identity,slot,options={}){
    return shared(k)
   })
  }
- async function step(allowed=()=>true){
+ async function step(allowed=()=>true,received=()=>{}){
   return locks.request('suite-sync-'+slot,async()=>{
    if(!allowed())return 'pending'
    const version=await (options.version||packageVersion)()
@@ -586,6 +586,7 @@ async function loadState(db,identity,slot,options={}){
     await wire.queue({known:{[name]:start.base},changes})
    }
    await wire.refresh()
+   received(windows)
    const next=await status()
    return next==='current'&&windows?windows:next==='current'&&outcome==='saved'?'saved':next
   })
@@ -658,7 +659,7 @@ async function checkState(){
   }
   if(status==='conflict'){await showPaused(target);return}
   edits.textContent=status==='windows-files'?'Windows text files and settings synced. Attachments stay separate.':status==='windows-settings'?'Windows display settings synced. Files and history stay separate.':status==='windows'?'Synced with Windows':status==='saved'||status==='current'?'Synced with PC preview':status==='pending'?'Changes queued':'Waiting for PC'
-  if(status==='windows'||status==='windows-settings'||status==='windows-files')scheduleState(120000)
+  if(status==='windows'||status==='windows-settings'||status==='windows-files'){target.confirmed=true;scheduleState(120000)}
   if(status==='pending'||status==='waiting for PC')scheduleState(status==='pending'?600:10000)
  }catch{
   if(current===target&&!failed){
@@ -676,6 +677,7 @@ function controls(){
  retry.disabled=(!pending&&!current?.store)||working||failed
  drive.disabled=!db||auth.isConnected()||failed||googleLoading||connecting||!navigator.onLine
  drive.textContent=auth.isConnected()?'Connected':!navigator.onLine?'Offline':connecting?'Signing in…':googleLoading?'Loading Google…':googleReady()?'Connect':'Retry Google'
+ batchControls()
 }
 function navigate(slot,anchor='',file='index.html',returning=false){
  if(exiting||failed||!slots.includes(slot)&&slot!=='11')return
@@ -774,7 +776,7 @@ addEventListener('message',e=>{
   const target=current,store=target.store
 
   writes=writes.then(async()=>{if(!failed)return store.write(m.k,m.v)}).then(changed=>{
-   if(changed&&!failed&&current===target&&!target.paused){target.editSeq=(target.editSeq||0)+1;edits.textContent='Changes queued for PC';scheduleState()}
+   if(changed&&!failed&&current===target&&!target.paused){target.confirmed=false;target.editSeq=(target.editSeq||0)+1;edits.textContent='Changes queued for PC';scheduleState()}
   }).catch(()=>{failed=true;controls();edits.textContent='Save failed or conflicted. Keep this screen open.'})
   return
  }
@@ -837,6 +839,120 @@ document.addEventListener('click',async e=>{
  if(await flush()&&!failed){location.assign('./');return}
  exiting=false;controls();say('Keep this screen open. Could not confirm edits.')
 })
+function batchEngine({ids,windows,allowed,download,check,notify,now=Date.now}){
+ const ready=new Set(),verified=new Set(),review=new Set(),due=new Map(),errors=new Map()
+ let busy=false,cursor=0
+ function report(){
+  const done=ids.every(s=>review.has(s)||ready.has(s)&&(!windows.includes(s)||verified.has(s)))
+  const state={ready:ready.size,total:ids.length,verified:verified.size,count:windows.length,review:[...review],done}
+  notify(state)
+  return state
+ }
+ async function tick(){
+  if(busy)return
+  busy=true
+  try{
+   let budget=4
+   for(let i=0;i<ids.length;i++){
+    if(!allowed()||budget===0)break
+    const s=ids[cursor];cursor=(cursor+1)%ids.length
+    if(review.has(s)||due.get(s)>now())continue
+    const fetchApp=!ready.has(s)
+    if(!fetchApp&&(!windows.includes(s)||verified.has(s)))continue
+    budget--
+    try{
+     const result=fetchApp?await download(s):await check(s)
+     if(fetchApp&&result==='installed')ready.add(s)
+     else if(!fetchApp&&['windows','windows-settings','windows-files'].includes(result))verified.add(s)
+     else if(result==='conflict')review.add(s)
+     else due.set(s,now()+(result==='pending'?1500:12000))
+     errors.delete(s)
+    }catch{
+     const n=(errors.get(s)||0)+1;errors.set(s,n)
+     if(n>=3)review.add(s)
+     else due.set(s,now()+30000)
+    }
+    report()
+   }
+   return report()
+  }finally{busy=false}
+ }
+ return {tick,report,owns:s=>!verified.has(s)&&!review.has(s)}
+}
+let batch=null,batchTimer,batchBusy=false
+function batchControls(){
+ if(!db)return
+ const on=auth.isConnected()
+ drive.disabled=failed||connecting||!navigator.onLine||!on&&googleLoading||on&&!!batch
+ drive.textContent=!navigator.onLine?'Offline':connecting?'Signing in...':on&&batch?'Connecting...':!on&&googleLoading?'Loading Google...':!on&&!googleReady()?'Retry Google':'Connect All'
+}
+function prepareBatch(names){
+ const info=document.createElement('div')
+ info.setAttribute('role','status')
+ info.style.cssText='font:14px system-ui;padding:4px 10px;color:#ffe0af'
+ edits.after(info)
+ const eligible=()=>!failed&&!exiting&&!document.hidden&&navigator.onLine&&auth.isConnected()
+ async function run(){
+  clearTimeout(batchTimer)
+  if(!batch||batchBusy)return
+  if(!eligible()){controls();return}
+  batchBusy=true
+  try{
+   const result=await batch.tick()
+   if(result?.done)batch=null
+  }finally{
+   batchBusy=false;controls()
+   if(batch&&eligible())batchTimer=setTimeout(run,1800)
+  }
+ }
+ function begin(){
+  if(!batch)batch=batchEngine({
+   ids:slots,windows:["0", "10", "14", "18", "2", "20", "22", "24", "3", "30", "31", "32", "33", "34", "35", "36", "4", "5", "6", "8"],allowed:eligible,
+   download:async s=>{
+    const io=durableSlot(db,s)
+    const channel=installChannel({...identity,slot:s,...io,authorizedFetch:auth.authorizedFetch})
+    const result=await channel.step()
+    if(result==='installed')await channel.open()
+    return result
+   },
+   check:async s=>{
+    if(pending?.slot===s||working||checking)return 'pending'
+    if(current?.slot===s){
+     if(current.paused)return 'conflict'
+     if(current.confirmed)return 'windows'
+     scheduleState(0)
+     return 'waiting for PC'
+    }
+    const store=await loadState(db,identity,s)
+    if(await store.status()==='conflict')return 'conflict'
+    let native=false
+    const result=await store.step(()=>eligible()&&current?.slot!==s&&pending?.slot!==s,target=>{native=!!target})
+    if(result==='reopen')return native?'windows':'conflict'
+    if(result==='current'||result==='saved')return 'conflict'
+    return result
+   },
+   notify:r=>{
+    info.textContent=r.ready+'/'+r.total+' apps available | '+r.verified+'/'+r.count+' Windows replies'+(r.review.length?' | Check '+r.review.map(s=>names[s]).join(', '):'')+(r.done?'':' | Keep Apps open')
+   }
+  })
+  batch.report();controls();run()
+ }
+ drive.onclick=async()=>{
+  if(failed||connecting||!db||!navigator.onLine)return
+  if(!auth.isConnected()){
+   if(!googleReady()){loadSuiteGoogle();return}
+   connecting=true;controls()
+   try{await auth.connect()}
+   catch{say('Google sign-in did not finish. No files were replaced.');return}
+   finally{connecting=false;controls()}
+  }
+  begin();pump();scheduleState();resumeQueue()
+ }
+ addEventListener('online',run)
+ document.addEventListener('visibilitychange',run)
+}
+
+
 function suiteQueue({slots,active,available,installed,open,pullable=()=>false,now=Date.now}){
  const due=new Map()
  let busy=false
@@ -868,7 +984,7 @@ function suiteQueue({slots,active,available,installed,open,pullable=()=>false,no
 }
 function watchQueue(){
  const tick=suiteQueue({
-  pullable:s=>["0", "10", "14", "18", "2", "20", "22", "24", "3", "30", "31", "32", "33", "34", "35", "36", "4", "5", "6", "8"].includes(s),slots,active:s=>current?.slot===s||pending?.slot===s,
+  pullable:s=>["0", "10", "14", "18", "2", "20", "22", "24", "3", "30", "31", "32", "33", "34", "35", "36", "4", "5", "6", "8"].includes(s),slots,active:s=>batch?.owns(s)||current?.slot===s||pending?.slot===s,
   available:()=>!!db&&!document.hidden&&navigator.onLine&&auth.isConnected()&&!failed&&!working&&!exiting&&!checking,
   installed:async s=>{
    const row=await durableSlot(db,'state-'+s).read()
@@ -906,7 +1022,7 @@ async function startSuite(){
  apps.style.flexBasis='100%'
  apps.setAttribute('aria-label','Choose app by name')
  apps.add(new Option('LIFE','11'))
- resumeQueue=watchQueue();refreshSignIn();say('Choose an app. Connect for new downloads.')
+ prepareBatch(names);resumeQueue=watchQueue();refreshSignIn();say('Connect All downloads 32 apps and syncs supported edits.')
  addEventListener('online',pump)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden){controls();pump()}})
  try{
