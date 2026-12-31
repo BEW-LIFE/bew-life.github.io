@@ -446,6 +446,24 @@ async function loadState(db,identity,slot,options={}){
   if(p.slot!==slot||p.part!==0||!revision(p.version))throw Error('Wrong installation')
   return p.version
  }
+ async function reviewInitial(accept=false){
+  return lock(async()=>{
+   const entry=await read(),d=entry.data,c=d.conflict,k='csvviewer-files-v1'
+   if(!csv||d.base||!d.bootstrapped||d.job||!c||!revision(c.revision)||!equal(state,d.state)||d.state['csvviewer-files-idb']==='1')return false
+   const remote=project(c.state)
+   if(!remote[k])return false
+   let a,b
+   try{a=JSON.parse(remote[k]);b=JSON.parse(d.state[k]??'{}')}catch{return false}
+   if(!valid(a)||!valid(b)||Object.keys(b).some(n=>!Object.hasOwn(a,n)||a[n]!==b[n]))return false
+   if(!accept)return true
+   d.firstSyncBackup={conflict:c,phone:d.state,at:Date.now()}
+   const device=Object.fromEntries(Object.entries(d.state).filter(([n])=>!shared(n)))
+   d.state={...device,...remote}
+   d.base=c.revision;d.dirty=false;delete d.conflict
+   await commit(entry)
+   return true
+  })
+ }
  const state=(await read()).data.state
  const status=async()=>{
   const {data:d}=await read()
@@ -551,7 +569,7 @@ async function loadState(db,identity,slot,options={}){
    return next==='current'&&windows?windows:next==='current'&&outcome==='saved'?'saved':next
   })
  }
- return {state,write,step,status,history:async()=> (await read()).data.history}
+ return {state,write,step,status,reviewInitial,history:async()=> (await read()).data.history}
 }
 
 const lifeRules={"tabs":{"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855":[0,"9bc56096ea757f786a231c29df4dbdf6c58d1368d91a734e21a33c7487837895"],"5b08a9dfc2c8dbf86c2b22912bd3d27769ffb766becf61592ffdd0b57ce54ddc":[356,"bbec9a14e503cd23d7dbc05587fe18e89ac73d0b81c757a5e1bc4dbd4282c307"],"e50d6842338ff087684513c41924f3b38e5e9ca50810a292efa5a7d99fa77757":[7,"843f9ada16c32fffe60fd67869af337ce96b3839cbb96b5886df97fdf2ae977a"],"ed6f8e50548aa1e0af8ca8002e33c596e1ca0cb1d54b15072e4c70beb006e8bd":[764,"464308dc44276453ca95f8c225a26ef3652d02f0762f20d7f26be586c148c336"],"8be6c1e197831ca5fc095683b2ef4acdd9fa51f7a9f4b3eaba90dd795847ae5c":[360,"258faf3bb01094dcdd8339d3da8307b792f00db00457e81ac577a976ad54b4c0"]},"books":["0e4f6fda4b1338cdf32aa26b69955773a3acd25abaa4bfc44059654753d31f1f","24139acab8ea774521ff31f434fbb7708552a300bc839495ac0e209e37cbbcc5","3b76d5941036d4a602bab0182cef7ea13f2bde6a623e86af963ebb4c362034fa","67b70edad1250df4f7934640315fd9045d232a6e783ae3e8bbf17b9e650a5357"],"root":"0b55c94483f361ad5024e175dc4091067163f5b7c4ccfce75ff74c805623bd31"}
@@ -615,7 +633,7 @@ async function checkState(){
    else scheduleState(500)
    return
   }
-  if(status==='conflict'){edits.textContent='Both versions kept. Sync paused for review.';return}
+  if(status==='conflict'){await showPaused(target);return}
   edits.textContent=status==='windows-files'?'Windows text files and settings synced. Attachments stay separate.':status==='windows-settings'?'Windows display settings synced. Files and history stay separate.':status==='windows'?'Synced with Windows':status==='saved'||status==='current'?'Synced with PC preview':status==='pending'?'Changes queued':'Waiting for PC'
   if(status==='windows'||status==='windows-settings'||status==='windows-files')scheduleState(120000)
   if(status==='pending'||status==='waiting for PC')scheduleState(status==='pending'?600:10000)
@@ -735,10 +753,10 @@ addEventListener('message',e=>{
  if(!current?.frame||e.source!==current.frame.contentWindow||e.origin!=='null'||!m||failed)return
  if(m.type==='fault'){say('Some controls could not load.');return}
  if(m.type==='write'&&typeof m.k==='string'&&(m.v===null||typeof m.v==='string')){
-  const store=current.store
-  edits.textContent='Saving locally…'
+  const target=current,store=target.store
+  if(!target.paused)edits.textContent='Saving locally…'
   writes=writes.then(async()=>{if(!failed)await store.write(m.k,m.v)}).then(()=>{
-   if(!failed){edits.textContent='Saved locally';scheduleState()}
+   if(!failed&&current===target&&!target.paused){edits.textContent='Saved locally';scheduleState()}
   }).catch(()=>{failed=true;controls();edits.textContent='Save failed or conflicted. Keep this screen open.'})
   return
  }
@@ -782,13 +800,13 @@ async function startSuite(){
  }
  const id=await crypto.subtle.digest('SHA-256',enc.encode(identity.folderId+(identity.session||'')))
  db=await database((slots.length===1?'life-single-store-'+single+'-':'life-suite-v1-')+Array.from(new Uint8Array(id)).join('-'),true)
- for(const slot of slots)apps.add(new Option('App '+slot,slot))
+ for(const slot of slots)apps.add(new Option(slot===single?document.title:'App '+slot,slot))
  apps.add(new Option('LIFE','11'))
  controls();say('Choose an app. Connect for new downloads.')
  addEventListener('online',pump)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden){controls();pump()}})
  try{
-  const book=await lifeTake(identity.key,'docs')
+  const book=single==='5'?await lifeTake(identity.key,'docs'):null
   if(book&&lifeRules.books.includes(await lifeHash(book))){navigate('5',book);return}
   const last=single
   if(slots.includes(last))navigate(last)
@@ -843,6 +861,28 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('./service.js')
 
 
 startSuite().catch(()=>say('Open this preview from your paired LIFE Home Screen app. Existing data is unchanged.'))
+
+async function showPaused(target){
+ const safe=target.slot==='3'&&await target.store.reviewInitial()
+ if(current!==target)return
+ target.paused=true
+ edits.textContent='Both versions kept. Sync paused for review.'
+ if(!safe)return
+ const action=document.createElement('button')
+ action.textContent='Review settings'
+ action.onclick=async()=>{
+  if(current!==target||working||checking||exiting||failed)return
+  if(!confirm('Every saved phone CSV is identical to a Windows copy. Load Windows files and shared settings? Phone-only data stays here. Both previous states remain in local encrypted storage.'))return
+  action.disabled=true;exiting=true;controls()
+  let ok=false
+  try{ok=await flush()&&await target.store.reviewInitial(true)}
+  catch{ok=false}
+  finally{exiting=false;controls()}
+  if(!ok){target.frame.inert=false;action.disabled=false;say('Could not verify both copies. Sync still paused.');return}
+  navigate(target.slot,target.anchor,target.file,'refresh')
+ }
+ edits.append(' ',action)
+}
 
 // Keep the history controls outside the untrusted app frame. No network access.
 function showFileHistory(next){
