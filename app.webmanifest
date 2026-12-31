@@ -1,0 +1,11 @@
+{
+  "name":"LIFE",
+  "short_name":"LIFE",
+  "description":"A fictional three-day field journal for testing offline reading.",
+  "id":"./","scope":"./","start_url":"./","display":"standalone",
+  "theme_color":"#123d36","background_color":"#f6f3e9",
+  "icons":[
+    {"src":"./icon-192.png","sizes":"192x192","type":"image/png","purpose":"any"},
+    {"src":"./icon-512.png","sizes":"512x512","type":"image/png","purpose":"any maskable"}
+  ]
+}

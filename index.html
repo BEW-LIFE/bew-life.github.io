@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#123d36">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="LIFE">
+<meta name="robots" content="noindex,nofollow">
+<title>LIFE</title>
+<link rel="manifest" href="./app.webmanifest">
+<link rel="apple-touch-icon" href="./icon-180.png">
+<link rel="icon" href="./icon-192.png">
+<link rel="stylesheet" href="./style.css">
+<script src="./app.js" defer></script>
+</head>
+<body>
+<header><div class="top"><img src="./icon-192.png" alt="" width="46" height="46"><strong>LIFE</strong><span id="mode">Sample</span></div>
+<div class="hero"><p>FIELD JOURNAL　 /　 SAMPLE</p><h1>Three days<br>by the sea</h1>
+<svg viewBox="0 0 160 178" aria-hidden="true">
+<defs><clipPath id="window"><path d="M0 178V80a80 80 0 0 1 160 0v98Z"/></clipPath></defs>
+<g clip-path="url(#window)"><path fill="#e2bc85" d="M0 0h160v178H0z"/><circle cx="97" cy="64" r="26" fill="#fff1cb"/>
+<path fill="#88a395" d="M0 84Q35 61 64 83T160 72v106H0Z"/>
+<path fill="#457970" d="M0 91Q68 111 160 81v97H0Z"/>
+<path fill="#194f48" d="M0 111Q41 90 97 119T160 115v63H0Z"/>
+<path fill="#f3d19b" d="M0 139Q30 124 101 148T160 138v40H0Z"/>
+<path fill="#ab623e" d="M0 145Q40 127 107 164T160 157v21H0Z"/>
+<path d="M75 98h40m-30 7h19m-67-53q5-3 10 2 5-6 10-5" stroke="#fff1cb" stroke-width="2" fill="none"/></g></svg></div></header>
+<main>
+<nav aria-label="Collections"><button id="journal" aria-pressed="true">Journal</button><button id="history" aria-pressed="false">History</button></nav>
+<section id="list" aria-label="Entries"></section>
+<article hidden id="detail"><button id="back">← Back</button><p id="stamp"></p><h2 tabindex="-1" id="title"></h2><p id="body"></p></article>
+<footer><div id="cache" role="status">Checking offline access…</div><p>Fictional entries only. No personal files.</p></footer>
+</main>
+</body></html>
