@@ -1048,3 +1048,37 @@ function showFileHistory(next){
   }catch{if(dlg.isConnected&&dlg.open)status.textContent='Could not open saved history.'}
  }
 }
+
+;(()=>{
+ if(typeof document==='undefined'||document.body?.dataset?.start!=='33')return
+ const bar=document.querySelector('header'),host=document.querySelector('#host')
+ if(!bar||!host||!bar.prepend)return
+ const style=document.createElement('style')
+ style.textContent=`
+ body[data-start="33"] header>a,body[data-start="33"] header #apps,body[data-start="33"] #back:disabled{display:none}
+ #waterTitle{font-size:17px;flex:1;padding-left:8px}
+ body.waterCompact header>:is(#drive,#retry),body.waterCompact>p:is(#status,#edits){display:none}
+ body.waterCompact,body.waterCompact header{background:#14191f}
+ #waterSync{padding-inline:14px}
+ `
+ document.head.append(style)
+ const title=document.createElement('strong'),toggle=document.createElement('button')
+ title.id='waterTitle';title.textContent='Water Tracker'
+ toggle.id='waterSync';toggle.setAttribute('aria-controls','drive retry status edits')
+ bar.prepend(title);bar.append(toggle)
+ let expanded=false
+ function update(){
+ const ready=!!host.querySelector('iframe')
+ const message=['status','edits'].map(id=>document.getElementById(id)?.textContent||'').join(' ')
+ const warning=/conflict|review|failed|paused|error|could not|unable|both versions/i.test(message)
+ const compact=ready&&!expanded&&!warning
+ document.body.classList.toggle('waterCompact',compact)
+ toggle.hidden=!ready||warning
+ toggle.textContent=compact?(/queued|connect to|offline/i.test(message)?'Sync •':'Sync'):'Close'
+ toggle.setAttribute('aria-expanded',String(!compact))
+ }
+ toggle.onclick=()=>{expanded=!expanded;update()}
+ const watch=new MutationObserver(update)
+ for(const item of [host,document.querySelector('#status'),document.querySelector('#edits')])watch.observe(item,{childList:true,subtree:true,characterData:true})
+ update()
+})()
