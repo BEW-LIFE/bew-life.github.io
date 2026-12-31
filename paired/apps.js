@@ -654,8 +654,8 @@ function controls(){
  apps.disabled=!db||exiting||failed
  back.disabled=exiting||failed||!current&& !pending||!pending&&!trail.length
  retry.disabled=(!pending&&!current?.store)||working||failed
- drive.disabled=!db||auth.isConnected()||failed
- drive.textContent=auth.isConnected()?'Connected':'Connect'
+ drive.disabled=!db||auth.isConnected()||failed||googleLoading||connecting||!navigator.onLine
+ drive.textContent=auth.isConnected()?'Connected':!navigator.onLine?'Offline':connecting?'Signing in…':googleLoading?'Loading Google…':googleReady()?'Connect':'Retry Google'
 }
 function navigate(slot,anchor='',file='index.html',returning=false){
  if(exiting||failed||!slots.includes(slot)&&slot!=='11')return
@@ -757,16 +757,44 @@ addEventListener('message',e=>{
  if(exiting||!allowed(current.slot,m,current.assets))return
  navigate(m.type==='page'?current.slot:m.slot,m.anchor||'',m.type==='page'?m.file:'index.html')
 })
+let googleLoading=false,connecting=false
+function googleReady(){return !!window.google?.accounts?.oauth2}
 function loadSuiteGoogle(){
- if(!navigator.onLine||window.google?.accounts?.oauth2||byId('gsi'))return
+ if(!navigator.onLine||googleReady()||googleLoading)return
  const s=document.createElement('script')
- s.id='gsi';s.src='https://accounts.google.com/gsi/client';s.onerror=()=>s.remove();document.head.append(s)
-}
-drive.onclick=async()=>{
- if(!window.google?.accounts?.oauth2){loadSuiteGoogle();say('Wait for Google, then tap Connect again.');return}
- drive.disabled=true
- try{await auth.connect();say('Connected. Choose an app.');pump();scheduleState()}catch{say('Drive connection cancelled or unavailable.')}
+ googleLoading=true
  controls()
+ let settled=false
+ function finish(){
+  if(settled)return
+  settled=true
+  clearTimeout(timer)
+  googleLoading=false
+  if(!googleReady()){s.remove();say('Google sign-in unavailable. Tap Retry Google when online.')}
+  controls()
+ }
+ const timer=setTimeout(finish,15000)
+ s.id='gsi';s.src='https://accounts.google.com/gsi/client'
+ s.onload=finish;s.onerror=finish
+ document.head.append(s)
+}
+function refreshSignIn(){
+ if(db&&navigator.onLine&&!auth.isConnected()&&!document.hidden)loadSuiteGoogle()
+ controls()
+}
+addEventListener('online',refreshSignIn)
+addEventListener('offline',()=>controls())
+document.addEventListener('visibilitychange',refreshSignIn)
+drive.onclick=async()=>{
+ if(connecting||googleLoading||!db||failed||auth.isConnected())return
+ if(!googleReady()){loadSuiteGoogle();return}
+ connecting=true;controls()
+ try{
+  await auth.connect()
+  say(current||pending?'Connected. Checking for PC changes.':'Connected. Choose an app.')
+  pump();scheduleState()
+ }catch{say('Drive connection cancelled or unavailable.')}
+ finally{connecting=false;controls()}
 }
 apps.onchange=()=>navigate(apps.value)
 retry.onclick=()=>pending?pump():scheduleState(0)
@@ -792,7 +820,7 @@ async function startSuite(){
  db=await database('life-suite-v1-'+Array.from(new Uint8Array(id)).join('-'),true)
  for(const slot of slots)apps.add(new Option('App '+slot,slot))
  apps.add(new Option('LIFE','11'))
- controls();say('Choose an app. Connect for new downloads.')
+ refreshSignIn();say('Choose an app. Connect for new downloads.')
  addEventListener('online',pump)
  document.addEventListener('visibilitychange',()=>{if(!document.hidden){controls();pump()}})
  try{
