@@ -1,5 +1,5 @@
 const slots=["0", "1", "10", "12", "13", "14", "17", "18", "19", "2", "20", "21", "22", "23", "24", "26", "27", "28", "29", "3", "30", "31", "32", "33", "34", "35", "36", "4", "5", "6", "7", "8"]
-const version='a0ad28c33ae772e4'
+const version='5aeb5294d9332c1f'
 const addr=p=>new URL(p,self.registration.scope).href
 const reader=['./','./index.html','./life.js','./life.webmanifest','../icon-180.png','../icon-192.png','../icon-512.png'].map(addr)
 const scripts=addr('./launch.js')
@@ -13,6 +13,7 @@ async function store(url){
  const key=group(url)
  const c=await caches.open('bew-'+key+'-'+version)
  const response=await fetch(url,{cache:'no-cache'})
+ if(!response.ok||response.redirected)throw new Error("Incomplete update")
  if(response.ok&&!response.redirected)await c.put(url,response.clone()).catch(()=>{})
  return response
 }
