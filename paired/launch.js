@@ -1306,19 +1306,25 @@ function workoutAssets(slot,assets,feed){
  let src=dec.decode(Uint8Array.from(atob(code),c=>c.charCodeAt(0)))
  if(slot==='4'){
   if(!Array.isArray(feed.edits))throw Error()
-  if(!feed.edits.length)return assets
+  const added=feed.added||[]
+  if(!Array.isArray(added)||added.length>50||added.some(r=>!Array.isArray(r)||r.length!==11||r.some(v=>typeof v!=='string'||/[<>]/.test(v))))throw Error()
+  if(!feed.edits.length&&!added.length)return assets
   const target='d3.csvParseRows(source.csv).slice(1)'
   if(src.split(target).length!==2)throw Error()
   for(const [i,j,v] of feed.edits)if(!Number.isInteger(i)||i<0||i>=10989||!Number.isInteger(j)||j<0||j>10||typeof v!=='string'||/[<>]/.test(v))throw Error()
-  const fn=(rows,recent,edits)=>{
+  const fn=(rows,recent,edits,added)=>{
    const names=['Date','Exercise','Weight','Reps','RPE','Variation','Equipment','Location','Gym','Program','Day']
    for(const [i,j,v] of edits){
     rows[i][j]=v
     if(i<recent.length)recent[i][names[j]]=v
    }
+   if(added.length){
+    recent.unshift(...added.map(r=>Object.fromEntries(names.map((n,i)=>[n,r[i]]))))
+    rows.unshift(...added)
+   }
    return rows
   }
-  src=src.replace(target,()=> '('+fn.toString()+')('+target+',source.recent_sets,'+JSON.stringify(feed.edits)+')')
+  src=src.replace(target,()=> '('+fn.toString()+')('+target+',source.recent_sets,'+JSON.stringify(feed.edits)+','+JSON.stringify(added)+')')
  }else{
   if(!/^\d{4}-\d{2}-\d{2}$/.test(feed.day)||!Array.isArray(feed.items)||!feed.items.length)throw Error()
   for(const [n,sets] of feed.items)if(typeof n!=='string'||/[<>]/.test(n)||!Array.isArray(sets)||!sets.every(pair=>pair.length===2&&pair.every(Number.isFinite)))throw Error()
