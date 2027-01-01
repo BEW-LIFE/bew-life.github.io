@@ -309,9 +309,26 @@ async function read(key){
 }
 async function save(k,v){await seal(k,enc.encode(JSON.stringify(v)))}
 async function get(k){let x=await read(k);if(x)return JSON.parse(dec.decode(x))}
+const recoverable=new Map()
+async function retryLocal(){
+ if(writing||waiting||!failed||!recoverable.size)return
+ writing++;show()
+ try{
+  for(const [id,version] of recoverable){
+   await save('row/'+version.key,box[version.key])
+   await save(id,version)
+   recoverable.delete(id)
+  }
+  failed=false
+  if(!window.lifeView.flush())failed=true
+ }catch{failed=true}
+ finally{writing--;show()}
+ await queue
+}
 function commit(k,obj){
  box[k]=obj;writing++
- queue=queue.then(async()=>{await save('row/'+k,obj);await save('version/'+crypto.randomUUID(),{key:k,at:new Date().toISOString(),...obj})}).catch(()=>{failed=true}).finally(()=>{writing--;show()})
+ const id='version/'+crypto.randomUUID(),version={key:k,at:new Date().toISOString(),...obj}
+ queue=queue.then(async()=>{await save('row/'+k,obj);await save(id,version)}).catch(()=>{recoverable.set(id,version);failed=true}).finally(()=>{writing--;show()})
  show()
 }
 window.phoneStore={getItem:k=>box[k]?.value??null,setItem(k,value){
@@ -336,9 +353,13 @@ async function boot(){
  #strip{background:#153d39;color:white;display:flex;align-items:center;justify-content:space-between;padding:5px 8px}
  #strip button{font-size:14px}#ss{color:#c4ecdc;text-align:right;font-size:12px!important}
  #panel{max-width:460px;height:auto;max-height:84dvh;padding:22px;border-radius:16px}
+ #originalComments,#missingComments{background:#342c1b;color:#ffdc82;padding:8px}
+ @media(min-width:761px) and (max-height:500px){#body table:has(tr>:nth-child(6)){display:block;max-width:100%;overflow-x:auto}
+ #body table:has(tr>:nth-child(6)) :is(td,th){min-width:62px}
+ }
  #panel button{background:#265951;margin:4px}#panel pre{background:#152629;padding:10px;white-space:pre-wrap;max-height:25vh;overflow:auto}
  @media(max-width:760px){aside{display:none;width:100%}body.menu aside{display:flex}body.menu section{display:none}
- header small{max-width:100%;width:100%}header button,#tabs button{padding:8px;font-size:13px}#tabs{overflow:auto}#tabs button{flex-shrink:0}
+ header small{max-width:100%;width:100%}header button,#tabs button{padding:8px;font-size:13px}#tabs{overflow:auto}#frame main{min-width:0}#body table:has(tr>:nth-child(6)){display:block;overflow-x:auto;max-width:100%}#body table:has(tr>:nth-child(6)) :is(td,th){min-width:62px}#threadView{max-height:35dvh}#frame header{flex-wrap:wrap}#tabs button{flex-shrink:0}
  #cr .workspace{flex-direction:column}#crlist{width:100%;max-height:22vh;flex-shrink:0}#cr .tools{max-height:24vh;overflow:auto}#cr .tools>*{max-width:100%}#cr .stream{padding:6px}#cr .entry{padding:10px}#cr .top{padding:8px}#cr .top strong{font-size:16px}#cr{height:96dvh}input{font-size:16px}}
  `;document.head.append(style)
  let frame=document.createElement('div');frame.id='frame';frame.append(...html.body.children)
@@ -351,9 +372,94 @@ async function boot(){
  await script(await asset('library.js'))
  let reader=dec.decode(await asset('reader.js')).replaceAll('localStorage.','window.phoneStore.')
  await script(reader+`
- window.lifeView={jumpAt:i=>{if(!editing&&docs[i]){openDoc(i);return active===i}return false},editingKey:()=>editing?key(active):null,reload:k=>{if(!editing&&key(active)===k)openDoc(active)},flush:flushDraft,title:k=>docs.find(d=>'draft-'+d.id===k)?.title||k,plain:v=>{let t=document.createElement('template');t.innerHTML=clean(v||'');return t.content.textContent}}
+ if(typeof jumpTo==='function'&&typeof jumpIndex==='object'){
+  const oldJump=jumpTo
+  jumpTo=function(id){
+   if(!Object.hasOwn(jumpIndex,id)||!flushDraft())return false
+   const i=jumpIndex[id]
+   if(active!==i)openDoc(i)
+   if(page.querySelectorAll('#'+id).length>1){
+    openDoc(i,true);statusLine.textContent='Original destination · draft kept'
+   }
+   return oldJump(id)
+  }
+ }
+ if(typeof attachThread==='function'){
+  const oldOpen=openDoc,oldEdit=q('#edit').onclick
+  function removeHint(){q('#originalComments')?.remove();q('#missingComments')?.remove()}
+  openDoc=function(i,original=false){
+   const value=oldOpen(i,original)
+   if(active!==i||editing)return value
+   removeHint()
+   if(docs[i].folder==='LIFE'&&[478,479].includes(docs[i].pos)&&!q('#threadView')){
+    const draft=!original&&window.phoneStore.getItem(key(i))!==null
+    const hint=document.createElement(draft?'button':'p')
+    hint.id=draft?'originalComments':'missingComments'
+    hint.textContent=draft?'Show comments on original':'Comment locations unavailable for this copy'
+    if(draft)hint.onclick=()=>openDoc(i,true)
+    page.before(hint)
+   }
+   return value
+  }
+  q('#edit').onclick=function(e){const v=oldEdit.call(this,e);if(editing)removeHint();return v}
+ }
+ window.lifeView={resume:(saved,remember)=>{
+  const previous=openDoc
+  const savedKey=typeof saved==='string'?saved:saved?.key
+  let lastKey,lastOriginal
+  function record(original){
+   const current=key(active)
+   const preview=original===true&&window.phoneStore.getItem(current)!==null
+   if(current===lastKey&&preview===lastOriginal)return
+   lastKey=current;lastOriginal=preview
+   remember(preview?{key:current,original:true}:current)
+  }
+  openDoc=function(i,original=false){
+   const result=previous(i,original)
+   if(!editing&&active===i)record(original)
+   return result
+  }
+  const matches=docs.flatMap((_,i)=>key(i)===savedKey?[i]:[])
+  if(matches.length===1)openDoc(matches[0],saved?.original===true)
+ },jumpAt:i=>{if(!editing&&docs[i]){openDoc(i);return active===i}return false},editingKey:()=>editing?key(active):null,reload:k=>{if(!editing&&key(active)===k)openDoc(active)},flush:flushDraft,title:k=>docs.find(d=>'draft-'+d.id===k)?.title||k,plain:v=>{let t=document.createElement('template');t.innerHTML=clean(v||'');return t.content.textContent}}
  `)
  if(!window.lifeView)throw Error('reader')
+ // Earlier builds have no cursor. Only a single pending draft is unambiguous.
+ const cursor='journal/last-document-v1'
+ // Keep the v4 string and store an independently sealed view in the same put.
+ // A legacy reader rewrites the whole record and naturally drops the view.
+ const viewData=iv=>enc.encode('journal/last-view-v1/'+Array.from(iv).join('.'))
+ async function writePosition(current){
+  const key=typeof current==='string'?current:current.key
+  const iv=crypto.getRandomValues(new Uint8Array(12))
+  const body=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(cursor)},secret,enc.encode(JSON.stringify(key)))
+  const nonce=crypto.getRandomValues(new Uint8Array(12))
+  const choice=await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce,additionalData:viewData(iv)},secret,Uint8Array.of(current?.original===true?1:0))
+  await tx(cursor,{iv,body,view:{iv:nonce,body:choice}})
+ }
+ let saved
+ try{
+  const record=await tx(cursor)
+  if(record){
+   const {iv,body,view}=record
+   const data=await crypto.subtle.decrypt({name:'AES-GCM',iv,additionalData:enc.encode(cursor)},secret,body)
+   saved=JSON.parse(dec.decode(data))
+   if(typeof saved==='string'&&view){
+    const choice=await crypto.subtle.decrypt({name:'AES-GCM',iv:view.iv,additionalData:viewData(iv)},secret,view.body)
+    if(new Uint8Array(choice)[0]===1)saved={key:saved,original:true}
+   }
+  }
+ }catch{} // A broken optional preference must not block drafts.
+ if(saved===undefined){
+  const pending=Object.keys(box).filter(k=>box[k].pending)
+  if(pending.length===1)saved=pending[0]
+ }
+ window.lifeView.resume(saved,current=>{
+  writing++;show()
+  queue=queue.then(()=>writePosition(current)).catch(()=>{
+   label='Could not save reading position'
+  }).finally(()=>{writing--;show()})
+ })
  await script(await asset('records-map.js'))
  let records=dec.decode(await asset('records.js')).replace("t.src='records-data.js';","t.type='application/json';").replace('document.head.append(t)','document.head.append(t);window.loadArchive(t)')
  await script(records)
@@ -364,6 +470,10 @@ async function boot(){
  function add(tag,text,click){let el=document.createElement(tag);el.textContent=text;if(click)el.onclick=click;panel.append(el)}
 
  add('h3','LIFE Sync')
+ if(failed&&recoverable.size){
+  add('button','Retry local save',async()=>{panel.close();await retryLocal()})
+  panel.lastElementChild.id='retryLocal'
+ }
  add('p','Last confirmed '+(last||'never')+' · '+count()+' pending. Close LIFE on your PC to receive draft edits.')
  add('button',auth.isConnected()?'Sync now':'Reconnect Google Drive',async()=>{
   panel.close()
@@ -405,7 +515,7 @@ async function boot(){
   }
   frame.addEventListener('click',async e=>{
    const dest=items.get(e.target.closest?.('#body a[href]')?.getAttribute('href'))
-   if(!dest||window.lifeView.editingKey())return
+   if(!dest||window.lifeView.editingKey()||typeof routeArtifact==='function')return
    e.preventDefault();e.stopPropagation()
    if(dest.i!==undefined){window.lifeView.jumpAt(dest.i);return}
   },true)
