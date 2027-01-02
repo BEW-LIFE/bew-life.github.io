@@ -1215,7 +1215,7 @@ async function checkState(){
   }
   if(status==='conflict'){await showPaused(target);return}
   edits.textContent=target.workoutError?'Workout view unavailable. Showing original data.':status==='windows-files'?'Windows text files and settings synced. Attachments stay separate.':status==='windows-settings'?'Windows display settings synced. Files and history stay separate.':status==='windows'?'Synced with Windows':status==='saved'||status==='current'?'Synced with PC preview':status==='pending'?'Changes queued':'Waiting for PC'
-  if(status==='windows'||status==='windows-settings'||status==='windows-files')scheduleState(120000)
+  if(['windows','windows-settings','windows-files','current','saved'].includes(status))scheduleState(120000)
   if(status==='pending'||status==='waiting for PC')scheduleState(status==='pending'?600:10000)
  }catch(error){
   if(current===target&&!failed&&!target.docsBlocked){
@@ -1777,34 +1777,72 @@ function showFileHistory(next){
 
 ;(()=>{
  const bar=document.querySelector('header'),host=document.querySelector('#host')
+ const status=document.getElementById('status'),edits=document.getElementById('edits')
  const style=document.createElement('style')
  style.textContent=`
- #appTitle{font-size:16px;flex:1;padding-left:8px}
- #appSync{padding-inline:14px}
- body.appCompact header>:is(#drive,#retry),body.appCompact>p:is(#status,#edits){display:none}
+ body,#host,#appSettings{background:#f6f6f8;color:#202127}
+ #appSettings{padding:8px 6px 12px;max-height:45dvh;overflow:auto}
+ #appSettings button,#appSettings a{color:#202127;background:#e4e5eb}
+ #appSettings #status{color:#514121}
+ #appSettings #drive{color:white;background:#303340}
+ #appTitle{display:block;padding:4px 10px}
+ body.appReady #appSettings{position:fixed;z-index:20;top:calc(env(safe-area-inset-top) + 54px);right:8px;max-width:min(380px,calc(100vw - 16px));border-radius:16px;box-shadow:0 4px 28px #0003;overflow-wrap:anywhere}
+ #appSync{position:fixed;z-index:21;right:env(safe-area-inset-right,0px);top:env(safe-area-inset-top);touch-action:none;user-select:none;-webkit-user-select:none;min-width:44px;font:24px/1 system-ui;border-radius:50%;background:#f6f6f8e8;color:#202127;box-shadow:0 1px 6px #0002}
+ #appSync.attention:after{content:'';position:absolute;right:3px;top:4px;background:#b34b12;width:10px;height:10px;border-radius:50%}
+ #appSettings[hidden],#appSync[hidden]{display:none}
  `
  document.head.append(style)
- const title=document.createElement('strong'),toggle=document.createElement('button')
- title.id='appTitle';title.textContent=document.title
- toggle.id='appSync';toggle.setAttribute('aria-controls','drive retry status edits')
- bar.prepend(title);bar.append(toggle)
- let expanded=false
+ document.querySelector('meta[name="theme-color"]')?.setAttribute('content','#f6f6f8')
+ const panel=document.createElement('aside'),title=document.createElement('strong'),toggle=document.createElement('button')
+ panel.id='appSettings';panel.setAttribute('aria-label','Settings')
+ title.id='appTitle';title.textContent=document.title+' · Settings'
+ toggle.id='appSync';toggle.type='button';toggle.setAttribute('aria-controls',panel.id)
+ bar.before(toggle,panel);panel.append(title,bar,status,edits)
+ let expanded=false,previous=''
  function update(){
- const ready=!!host.querySelector('iframe')
- const message=['status','edits'].map(id=>document.getElementById(id)?.textContent||'').join(' ')
- const readerAlert=['10','20'].includes(single)&&(
-  !!edits.querySelector('button,details')||edits.textContent.startsWith('Sync interrupted.')
- )
- const warning=readerAlert||/conflict|review|failed|paused|error|could not|unable|both versions/i.test(message)
- const compact=ready&&!expanded&&!warning
- document.body.classList.toggle('appCompact',compact)
- toggle.hidden=!ready||warning
- toggle.textContent=compact?(/queued|connect to|offline/i.test(message)?'Sync •':'Sync'):'Close'
- toggle.setAttribute('aria-expanded',String(!compact))
+  const ready=!!host.querySelector('iframe')
+  const message=status.textContent+' '+edits.textContent
+  const warning=!!edits.querySelector('button,details')||!!status.querySelector('a,button')||
+   /conflict|review|failed|paused|error|could not|unable|both versions|interrupted|warning|unavailable|recovery copy/i.test(message)
+  if(ready&&warning&&message!==previous)expanded=true
+  previous=warning?message:''
+  document.body.classList.toggle('appReady',ready)
+  panel.hidden=ready&&!expanded
+  toggle.hidden=!ready
+  toggle.textContent=expanded?'\u00d7':'\u2699\ufe0e'
+  toggle.classList.toggle('attention',warning||/queued|connect to|offline/i.test(message))
+  toggle.setAttribute('aria-label',expanded?'Close settings':warning?'Settings, attention needed':'Settings')
+  toggle.setAttribute('aria-expanded',String(!panel.hidden))
  }
- toggle.onclick=()=>{expanded=!expanded;update()}
+ let drag=null,moved=false
+ toggle.title='Settings · Drag to move'
+ toggle.onpointerdown=e=>{
+  if(!e.isPrimary||e.button!==0||expanded)return
+  moved=false
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY}
+  toggle.setPointerCapture(e.pointerId)
+ }
+ toggle.onpointermove=e=>{
+  if(!drag||e.pointerId!==drag.id)return
+  if(!moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<8)return
+  moved=true
+  toggle.style.right=e.clientX<innerWidth/2?'auto':'env(safe-area-inset-right,0px)'
+  toggle.style.left=e.clientX<innerWidth/2?'env(safe-area-inset-left,0px)':'auto'
+  toggle.style.top='clamp(env(safe-area-inset-top),'+Math.round(100*e.clientY/innerHeight)+'%,calc(100dvh - 46px - env(safe-area-inset-bottom)))'
+ }
+ toggle.onpointerup=toggle.onpointercancel=()=>{drag=null}
+ toggle.onclick=e=>{
+  if(moved&&e.detail){moved=false;return}
+  moved=false
+  expanded=!expanded
+  if(expanded)toggle.removeAttribute('style')
+  update()
+ }
+ document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&expanded&&!document.querySelector('dialog[open]')){expanded=false;update();toggle.focus()}
+ })
  const watch=new MutationObserver(update)
- for(const item of [host,document.querySelector('#status'),document.querySelector('#edits')])watch.observe(item,{childList:true,subtree:true,characterData:true})
+ for(const item of [host,status,edits])watch.observe(item,{childList:true,subtree:true,characterData:true})
  update()
 })()
 
