@@ -7,7 +7,53 @@ async function openPackage(slot,bytes,key){
  return pack.files
 }
 function child(assets,initial,anchor,temporary){
+;(()=>{
+ let x,y
+ document.addEventListener('touchstart',e=>{x=e.touches[0].clientX;y=e.touches[0].clientY},{passive:true,capture:true})
+ document.addEventListener('touchmove',e=>{
+  if(!e.cancelable||e.defaultPrevented)return
+  const path=e.composedPath()
+  if(path.some(n=>n.matches?.('canvas,video,[role=slider],input,textarea,[contenteditable=true],.leaflet-container,[data-zoom]')))return
+  if(e.touches.length>1){e.preventDefault();return}
+  const t=e.touches[0],dx=x-t.clientX,dy=y-t.clientY
+  x=t.clientX;y=t.clientY
+  if(Math.abs(dx)>=Math.abs(dy))return
+  for(const n of path){
+   if(n.nodeType!==1)continue
+   const max=n.scrollHeight-n.clientHeight
+   if(max>0&&(n===document.scrollingElement||/auto|scroll|overlay/.test(getComputedStyle(n).overflowY))&&(dy<0?n.scrollTop>0:n.scrollTop<max-.5))return
+  }
+  e.preventDefault()
+ },{passive:false})
+})()
+
  const send=(type,detail={})=>parent.postMessage({type,...detail},'*')
+ addEventListener('DOMContentLoaded',()=>{
+  const gear=document.createElement('button')
+  gear.type='button';gear.setAttribute('aria-label','Sync settings')
+  gear.style.cssText='background:transparent!important;border:0!important;box-shadow:none!important;color:inherit!important;opacity:.78;font:19px/1 system-ui!important;flex:0 0 40px;min-width:40px;min-height:40px;padding:0!important;margin-inline-start:auto;touch-action:manipulation'
+  gear.textContent='\u2699\ufe0e'
+  gear.onclick=e=>{e.stopPropagation();send('openSuiteSettings')}
+  let last,queued=false
+  function mount(){
+   queued=false
+   const h=[...document.querySelectorAll('header,[role=banner],.topbar,#topbar,.app-header,.toolbar,[role=toolbar]')].find(x=>!x.closest('article,dialog,button,a,form,[hidden]')&&x.clientWidth>innerWidth*.5&&x.clientHeight>0&&getComputedStyle(x).visibility==='visible')
+   if(h&&gear.parentNode!==h)h.append(gear)
+   if(!h&&gear.isConnected)gear.remove()
+   if(last!==!!h){last=!!h;send('suiteHeader',{mounted:last})}
+  }
+  function refresh(){if(!queued){queued=true;requestAnimationFrame(mount)}}
+  new MutationObserver(refresh).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['hidden']})
+  addEventListener('resize',refresh)
+  addEventListener('message',e=>{
+   if(e.source!==parent||e.data?.type!=='suiteGearStatus')return
+   const label=e.data.attention?'Sync settings, attention needed':'Sync settings'
+   gear.setAttribute('aria-label',label)
+   const glyph=e.data.attention?'\u2699\ufe0e\u00b7':'\u2699\ufe0e'
+   if(gear.textContent!==glyph)gear.textContent=glyph
+  })
+  mount()
+ })
  addEventListener('message',e=>{
   if(e.source!==parent||e.data?.type!=='prepareExit')return
   try{
@@ -62,7 +108,7 @@ function child(assets,initial,anchor,temporary){
  }
  addEventListener('error',e=>send('fault',{name:e.error?.name||'Resource',line:e.lineno}),true)
  addEventListener('unhandledrejection',e=>send('fault',{name:e.reason?.name||'Rejected'}))
- addEventListener('click',e=>{let a=e.target.closest?.('a[href]');if(!a)return;let href=a.getAttribute('href');if(href.startsWith('#'))return;e.preventDefault();if(Object.hasOwn(assets,href)&&href.endsWith('.html'))send('page',{file:href})},true)
+ addEventListener('click',e=>{let a=e.target.closest?.('a[href]');if(!a)return;let href=a.getAttribute('href');if(href.startsWith('#'))return;e.preventDefault();if(e.isTrusted&&/^https?:\/\//i.test(href)){send('widgetSource',{href});return}if(Object.hasOwn(assets,href)&&href.endsWith('.html'))send('page',{file:href})},true)
  addEventListener('load',()=>send('loaded',{nodes:document.body?.childElementCount||0,controls:document.querySelectorAll('button,input,canvas,svg,a').length,overflow:document.documentElement.scrollWidth-innerWidth}))
 }
 function chipRenderer(){
@@ -148,6 +194,7 @@ function mount(host,assets,state,anchor='',file='index.html'){
    .replace('function resize() {','function resize() { if(!innerWidth||!innerHeight)return;')
  }
  const policy="default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; media-src data: blob:; frame-src about:; connect-src data:; base-uri 'none'; form-action 'none'; object-src 'none'"
+ if(['30','31','32','33','35'].includes(single))html=html.replaceAll("a.setAttribute('aria-disabled','true');a.title='External link unavailable offline';","if(/^https?:/i.test(u))a.href=u;")
  const headEnd=html.search(/<\/head>|<body\b/i)
  const first=headEnd<0?html.length:headEnd
  html=html.slice(0,first).replace(/<meta\b[^>]*http-equiv=["']Content-Security-Policy["'][^>]*>/gi,'').replace(/<link\b[^>]*>/gi,'')+html.slice(first)
@@ -1787,7 +1834,8 @@ function showFileHistory(next){
  #appSettings #drive{color:white;background:#303340}
  #appTitle{display:block;padding:4px 10px}
  body.appReady #appSettings{position:fixed;z-index:20;top:calc(env(safe-area-inset-top) + 54px);right:8px;max-width:min(380px,calc(100vw - 16px));border-radius:16px;box-shadow:0 4px 28px #0003;overflow-wrap:anywhere}
- #appSync{position:fixed;z-index:21;right:env(safe-area-inset-right,0px);top:env(safe-area-inset-top);touch-action:none;user-select:none;-webkit-user-select:none;min-width:44px;font:19px/1 system-ui;border-radius:0;background:transparent;color:white;mix-blend-mode:difference;opacity:.76;box-shadow:none}
+ #appSync{align-self:flex-end;position:relative;min-width:44px;min-height:36px;padding:0;font:19px/1 system-ui;background:transparent;color:inherit;opacity:.8;box-shadow:none}
+ #appSettings #appSync{float:right;background:transparent}
  #appSync.attention:after{content:'';position:absolute;right:3px;top:4px;background:#b34b12;width:10px;height:10px;border-radius:50%}
  #appSettings[hidden],#appSync[hidden]{display:none}
  `
@@ -1795,9 +1843,27 @@ function showFileHistory(next){
  document.querySelector('meta[name="theme-color"]')?.setAttribute('content','#f6f6f8')
  const panel=document.createElement('aside'),title=document.createElement('strong'),toggle=document.createElement('button')
  panel.id='appSettings';panel.setAttribute('aria-label','Settings')
- title.id='appTitle';title.textContent=document.title+' · Settings'
+ title.id='appTitle';title.textContent=document.title+' · Settings · Mobile 3.1'
  toggle.id='appSync';toggle.type='button';toggle.setAttribute('aria-controls',panel.id)
- bar.before(toggle,panel);panel.append(title,bar,status,edits)
+ bar.before(panel);panel.before(toggle);panel.append(title,bar,status,edits)
+ const mounted=new WeakSet()
+ addEventListener('message',e=>{
+  const f=host.querySelector('iframe')
+  if(!f||f.inert||e.origin!=='null'||e.source!==f.contentWindow)return
+  if(e.data?.type==='widgetSource'){
+   if(!['30','31','32','33','35'].includes(single)||!navigator.userActivation?.isActive||typeof e.data.href!=='string')return
+   let url
+   try{url=new URL(e.data.href)}catch{return}
+   if(!['https:','http:'].includes(url.protocol)||url.username||url.password)return
+   window.open(url.href,'_blank','noopener,noreferrer')
+   return
+  }
+  if(e.data?.type==='suiteHeader'){
+   if(e.data.mounted)mounted.add(f);else mounted.delete(f)
+  }else if(e.data?.type==='openSuiteSettings')expanded=true
+  else return
+  update()
+ })
  let expanded=false,previous=''
  function update(){
   const ready=!!host.querySelector('iframe')
@@ -1808,36 +1874,18 @@ function showFileHistory(next){
   previous=warning?message:''
   document.body.classList.toggle('appReady',ready)
   panel.hidden=ready&&!expanded
-  toggle.hidden=!ready
+  const frame=host.querySelector('iframe')
+  if(expanded&&toggle.parentNode!==panel)panel.prepend(toggle)
+  if(!expanded&&toggle.parentNode===panel)panel.before(toggle)
+  toggle.hidden=!ready||(!expanded&&mounted.has(frame))
+  frame?.contentWindow?.postMessage({type:'suiteGearStatus',attention:warning||/queued|connect to|offline/i.test(message)},'*')
   toggle.textContent=expanded?'\u00d7':'\u2699\ufe0e'
   toggle.classList.toggle('attention',warning||/queued|connect to|offline/i.test(message))
   toggle.setAttribute('aria-label',expanded?'Close settings':warning?'Settings, attention needed':'Settings')
   toggle.setAttribute('aria-expanded',String(!panel.hidden))
  }
- let drag=null,moved=false
- toggle.title='Settings · Drag to move'
- toggle.onpointerdown=e=>{
-  if(!e.isPrimary||e.button!==0||expanded)return
-  moved=false
-  drag={id:e.pointerId,x:e.clientX,y:e.clientY}
-  toggle.setPointerCapture(e.pointerId)
- }
- toggle.onpointermove=e=>{
-  if(!drag||e.pointerId!==drag.id)return
-  if(!moved&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<8)return
-  moved=true
-  toggle.style.right=e.clientX<innerWidth/2?'auto':'env(safe-area-inset-right,0px)'
-  toggle.style.left=e.clientX<innerWidth/2?'env(safe-area-inset-left,0px)':'auto'
-  toggle.style.top='clamp(env(safe-area-inset-top),'+Math.round(100*e.clientY/innerHeight)+'%,calc(100dvh - 46px - env(safe-area-inset-bottom)))'
- }
- toggle.onpointerup=toggle.onpointercancel=()=>{drag=null}
- toggle.onclick=e=>{
-  if(moved&&e.detail){moved=false;return}
-  moved=false
-  expanded=!expanded
-  if(expanded)toggle.removeAttribute('style')
-  update()
- }
+ toggle.title='Settings'
+ toggle.onclick=()=>{expanded=!expanded;update()}
  document.addEventListener('keydown',e=>{
   if(e.key==='Escape'&&expanded&&!document.querySelector('dialog[open]')){expanded=false;update();toggle.focus()}
  })
@@ -2152,3 +2200,23 @@ async function approvedView(files,key){
  return out
  }catch{return files}
 }
+
+;(()=>{
+ let x,y
+ document.addEventListener('touchstart',e=>{x=e.touches[0].clientX;y=e.touches[0].clientY},{passive:true,capture:true})
+ document.addEventListener('touchmove',e=>{
+  if(!e.cancelable||e.defaultPrevented)return
+  const path=e.composedPath()
+  if(path.some(n=>n.matches?.('canvas,video,[role=slider],input,textarea,[contenteditable=true],.leaflet-container,[data-zoom]')))return
+  if(e.touches.length>1){e.preventDefault();return}
+  const t=e.touches[0],dx=x-t.clientX,dy=y-t.clientY
+  x=t.clientX;y=t.clientY
+  if(Math.abs(dx)>=Math.abs(dy))return
+  for(const n of path){
+   if(n.nodeType!==1)continue
+   const max=n.scrollHeight-n.clientHeight
+   if(max>0&&(n===document.scrollingElement||/auto|scroll|overlay/.test(getComputedStyle(n).overflowY))&&(dy<0?n.scrollTop>0:n.scrollTop<max-.5))return
+  }
+  e.preventDefault()
+ },{passive:false})
+})()

@@ -488,7 +488,7 @@ async function boot(){
  panel.replaceChildren()
  function add(tag,text,click){let el=document.createElement(tag);el.textContent=text;if(click)el.onclick=click;panel.append(el)}
 
- add('h3','LIFE Sync');add('p',gear.title)
+ add('h3','LIFE Sync');add('small','Mobile 3.1');add('p',gear.title)
  if(failed&&recoverable.size){
   add('button','Retry local save',async()=>{panel.close();await retryLocal()})
   panel.lastElementChild.id='retryLocal'
@@ -687,3 +687,23 @@ navigator.locks.request('life-private-reader',{ifAvailable:true},async lock=>{
  if(!lock)return say('Close the other LIFE window to continue.')
  await start();await new Promise(()=>{})
 }).catch(()=>say('Unable to open local storage. Keep your saved data and reopen LIFE.'))
+
+;(()=>{
+ let x,y
+ document.addEventListener('touchstart',e=>{x=e.touches[0].clientX;y=e.touches[0].clientY},{passive:true,capture:true})
+ document.addEventListener('touchmove',e=>{
+  if(!e.cancelable||e.defaultPrevented)return
+  const path=e.composedPath()
+  if(path.some(n=>n.matches?.('canvas,video,[role=slider],input,textarea,[contenteditable=true],.leaflet-container,[data-zoom]')))return
+  if(e.touches.length>1){e.preventDefault();return}
+  const t=e.touches[0],dx=x-t.clientX,dy=y-t.clientY
+  x=t.clientX;y=t.clientY
+  if(Math.abs(dx)>=Math.abs(dy))return
+  for(const n of path){
+   if(n.nodeType!==1)continue
+   const max=n.scrollHeight-n.clientHeight
+   if(max>0&&(n===document.scrollingElement||/auto|scroll|overlay/.test(getComputedStyle(n).overflowY))&&(dy<0?n.scrollTop>0:n.scrollTop<max-.5))return
+  }
+  e.preventDefault()
+ },{passive:false})
+})()
