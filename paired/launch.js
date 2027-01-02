@@ -185,6 +185,62 @@ function chipRenderer(){
  }}
 }
 
+function widgetDays(){
+ if(typeof widget==='undefined'||!widget||typeof ctx==='undefined'||!ctx)return
+ const main=document.querySelector('main')
+ if(!main)return
+ const kind=typeof WORD!=='undefined'?'word':typeof FACT!=='undefined'?'fact':typeof ART!=='undefined'?'art':ctx.state?.log?'water':'other'
+ const style=document.createElement('style')
+ style.textContent=String.raw`
+ body nav button[data-size].on,body nav button[data-size].on:hover{background-color:transparent!important;background-image:linear-gradient(145deg,#ffffff30,transparent 60%,#88caff20)!important;color:inherit!important;box-shadow:inset 0 1px 2px #fff8,inset 0 -1px 3px #5981a854,0 1px 5px #36496124!important}
+ html body nav:has([data-size]){background:transparent!important;color:inherit!important;max-width:100%;flex-wrap:wrap}
+ body main{max-width:100%}
+ body[data-wday=word] main,body[data-wday=fact] main{background:var(--paper)!important;color:var(--ink)!important}
+ body:is([data-wday=word],[data-wday=fact]) main span{color:var(--ink)!important;overflow-wrap:anywhere}
+ .daybar,.daycite{font:14px/1.4 system-ui;color:var(--ink);display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;margin:14px auto;text-align:center;max-width:100%}
+ .daybar button,.daybar select{background:transparent!important;color:inherit!important;border:0;font:inherit;padding:6px;min-height:38px;max-width:100%}
+ .daybar button{font-size:22px;min-width:36px}.daybar button:disabled{opacity:.25}
+ .daybar option{background:var(--paper);color:var(--ink)}.daycite a{color:inherit!important;text-decoration:underline;text-underline-offset:3px}
+ .pastPick{padding:18px;text-align:center;color:var(--ink);font:18px/1.5 system-ui}
+ `
+ document.head.append(style)
+ document.body.dataset.wday=kind
+ const theme=()=>{const mode=document.querySelector('#arloAppearance')?.dataset.theme
+ const dark=mode?mode==='dark':matchMedia('(prefers-color-scheme: dark)').matches
+ document.body.style.setProperty('--ink',dark?'#f5f6fa':'#191b20')
+ document.body.style.setProperty('--paper',dark?'#202226':'#fff')}
+ theme()
+ new MutationObserver(theme).observe(document.documentElement,{subtree:true,attributes:true,attributeFilter:['data-theme']})
+ matchMedia('(prefers-color-scheme: dark)').addEventListener('change',theme)
+ if(kind==='other')return
+ const rows=kind==='word'?[...[["2027-01-02", "polymath", "A person skilled in several fields.", "noun", "PAH-lee-math", "https://www.merriam-webster.com/word-of-the-day/polymath-2027-01-02"], ["2027-01-01", "redux", "Returning in a new form.", "adjective", "ree-DUKS", "https://www.merriam-webster.com/word-of-the-day/redux-2027-01-01"], ["2026-12-31", "auspicious", "Giving reason to expect a good outcome.", "adjective", "aw-SPISH-us", "https://www.merriam-webster.com/word-of-the-day/auspicious-2026-12-31"], ["2026-12-30", "babel", "A jumble of competing voices.", "noun", "BAY-bul", "https://www.merriam-webster.com/word-of-the-day/babel-2026-12-30"], ["2026-12-29", "stoic", "Calm and outwardly unmoved by hardship.", "adjective", "STOH-ik", "https://www.merriam-webster.com/word-of-the-day/stoic-2026-12-29"], ["2026-12-28", "umbra", "The darkest core of a shadow.", "noun", "UM-bruh", "https://www.merriam-webster.com/word-of-the-day/umbra-2026-12-28"], ["2026-12-27", "enhance", "To make a quality stronger or better.", "verb", "in-HANSS", "https://www.merriam-webster.com/word-of-the-day/enhance-2026-12-27"], ["2026-12-26", "corollary", "A consequence that follows logically.", "noun", "KOR-uh-lair-ee", "https://www.merriam-webster.com/word-of-the-day/corollary-2026-12-26"], ["2026-12-25", "genial", "Warm and easy to be around.", "adjective", "JEEN-yul", "https://www.merriam-webster.com/word-of-the-day/genial-2026-12-25"], ["2026-12-24", "advent", "The arrival of something new.", "noun", "AD-vent", "https://www.merriam-webster.com/word-of-the-day/advent-2026-12-24"]],['2026-12-14',WORD.word,WORD.def,WORD.pos,WORD.pron,'https://www.merriam-webster.com/dictionary/nary%20a']]:
+ kind==='art'?[['','Installed artwork',ART.url]]:
+ kind==='water'?[['','Today'],...Object.keys(ctx.state.log).filter(k=>/^\d{4}-\d\d-\d\d$/.test(k)&&k!==dayKey(Date.now(),ctx.timeZone)).sort().reverse().map(k=>[k])]:[]
+ const cite=document.createElement('div'),link=document.createElement('a')
+ cite.className='daycite';cite.append(link);main.after(cite)
+ if(kind==='fact'){link.textContent='Kiddle · December 14 facts';link.href='https://kids.kiddle.co/December_14';return}
+ const bar=document.createElement('div'),sel=document.createElement('select'),older=document.createElement('button'),newer=document.createElement('button'),past=document.createElement('div')
+ bar.className='daybar';past.className='pastPick';past.hidden=true
+ sel.setAttribute('aria-label','Available days')
+ older.textContent='‹';newer.textContent='›';older.setAttribute('aria-label','Previous entry');newer.setAttribute('aria-label','Next entry')
+ for(const [day,label] of rows)sel.add(new Option(day?new Date(day+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):label,day))
+ bar.append(older,sel,newer);main.before(bar,past)
+ function show(){
+ const i=sel.selectedIndex,r=rows[i]
+ older.disabled=i===rows.length-1;newer.disabled=!i
+ if(kind==='word'){
+ Object.assign(WORD,{word:r[1],def:r[2],pos:r[3],pron:r[4]});draw()
+ link.textContent=i===rows.length-1?'Merriam-Webster · dictionary':'Merriam-Webster · daily entry';link.href=r[5]
+ }else{
+ main.hidden=!!i;main.style.display=i?'none':'';past.hidden=!i
+ if(kind==='art'){
+ past.textContent='Archive pick · '+r[1];link.href=i?'https://www.metmuseum.org/art/collection/search/'+r[2]:r[2];link.textContent='The Met · artwork record'
+ }else{past.textContent=i?ctx.state.log[r[0]]+' glasses recorded':'';cite.textContent=i?'Saved water log · read only':'Local water log'}
+ }
+ }
+ sel.onchange=show;older.onclick=()=>{sel.selectedIndex++;show()};newer.onclick=()=>{sel.selectedIndex--;show()};show()
+}
+
 function mount(host,assets,state,anchor='',file='index.html'){
  if(!Object.hasOwn(assets,file)||!file.endsWith('.html'))throw Error('Missing screen')
  let html=dec.decode(Uint8Array.from(atob(assets[file].split(',')[1]),c=>c.charCodeAt(0)))
@@ -217,8 +273,9 @@ function mount(host,assets,state,anchor='',file='index.html'){
  if(csv)html=html.replace('location.reload();','window.__suiteReload();')
  const render=(state,temporary)=>{
   const values=JSON.stringify(JSON.stringify([assets,state,anchor,temporary])).replaceAll('<','\\u003c')
+  const extras=['30','31','32','33','35'].includes(single)?'<script>addEventListener("DOMContentLoaded",'+widgetDays.toString()+')</script>':''
   const setup='<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+policy+'"><script>('+child.toString()+')(...JSON.parse('+values+'))</script>'
-  return '<!doctype html><html><head>' +setup+'<style>html,body{overscroll-behavior:none;touch-action:pan-x pan-y}input,textarea,select{font-size:max(16px,1em)}</style>'+html.replace(/^[\s\S]*?<html\b[^>]*>/i,'').replace(/^\s*<head[^>]*>/i,'')
+  return '<!doctype html><html><head>' +setup+extras+'<style>html,body{overscroll-behavior:none;touch-action:pan-x pan-y}input,textarea,select{font-size:max(16px,1em)}</style>'+html.replace(/^[\s\S]*?<html\b[^>]*>/i,'').replace(/^\s*<head[^>]*>/i,'')
  }
  const frame=document.createElement('iframe')
  frame.setAttribute('sandbox',assets['index.html']&&file==='index.html'&&html.includes('name="life-app" content="7"')?'allow-scripts allow-downloads':'allow-scripts')
