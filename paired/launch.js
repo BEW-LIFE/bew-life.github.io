@@ -1803,7 +1803,7 @@ function showFileHistory(next){
   const ready=!!host.querySelector('iframe')
   const message=status.textContent+' '+edits.textContent
   const warning=!!edits.querySelector('button,details')||!!status.querySelector('a,button')||
-   /conflict|review|failed|paused|error|could not|unable|both versions|interrupted|warning|unavailable|recovery copy/i.test(message)
+   /conflict|\breview\b|failed|paused|error|could not|unable|both versions|interrupted|warning|unavailable|recovery copy/i.test(message)
   if(ready&&warning&&message!==previous)expanded=true
   previous=warning?message:''
   document.body.classList.toggle('appReady',ready)
