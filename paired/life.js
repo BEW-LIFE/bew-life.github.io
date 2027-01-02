@@ -350,23 +350,37 @@ async function boot(){
  const style=document.createElement('style')
  style.textContent=[...html.querySelectorAll('style')].map(x=>x.textContent).join('\n')+dec.decode(await asset('records.css'))+`
  body{height:100dvh;overflow:hidden;flex-direction:column}#frame{display:flex;min-height:0;flex:1}
- #strip{background:#153d39;color:white;display:flex;align-items:center;justify-content:space-between;padding:5px 8px}
- #strip button{font-size:14px}#ss{color:#c4ecdc;text-align:right;font-size:12px!important}
+ #frame{min-width:0;width:100%;overflow:hidden}body:has(#frame){display:flex;box-sizing:border-box;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+ #frame :is(#ss,#menu){flex:none;min-width:40px;height:44px;padding:0 6px;background:transparent;border:0;box-shadow:none;color:inherit;font:19px system-ui;opacity:.8}
+ #frame #ss.warn{opacity:1;font-size:13px;font-weight:700}#frame header{flex-wrap:wrap}
+ #frame aside:has(>#menu){position:relative}#frame aside>#menu{position:absolute;top:0;right:4px}
+ #reopen:not([hidden]){position:fixed;bottom:env(safe-area-inset-bottom);right:0;z-index:60}
  #panel{max-width:460px;height:auto;max-height:84dvh;padding:22px;border-radius:16px}
  #originalComments,#missingComments{background:#342c1b;color:#ffdc82;padding:8px}
  @media(min-width:761px) and (max-height:500px){#body table:has(tr>:nth-child(6)){display:block;max-width:100%;overflow-x:auto}
  #body table:has(tr>:nth-child(6)) :is(td,th){min-width:62px}
  }
- #panel button{background:#265951;margin:4px}#panel pre{background:#152629;padding:10px;white-space:pre-wrap;max-height:25vh;overflow:auto}
+ #panel button{background:#343641;margin:4px}#panel pre{background:#22242a;padding:10px;white-space:pre-wrap;max-height:25vh;overflow:auto}
  @media(max-width:760px){aside{display:none;width:100%}body.menu aside{display:flex}body.menu section{display:none}
  header small{max-width:100%;width:100%}header button,#tabs button{padding:8px;font-size:13px}#tabs{overflow:auto}#frame main{min-width:0}#body table:has(tr>:nth-child(6)){display:block;overflow-x:auto;max-width:100%}#body table:has(tr>:nth-child(6)) :is(td,th){min-width:62px}#threadView{max-height:35dvh}#frame header{flex-wrap:wrap}#tabs button{flex-shrink:0}
  #cr .workspace{flex-direction:column}#crlist{width:100%;max-height:22vh;flex-shrink:0}#cr .tools{max-height:24vh;overflow:auto}#cr .tools>*{max-width:100%}#cr .stream{padding:6px}#cr .entry{padding:10px}#cr .top{padding:8px}#cr .top strong{font-size:16px}#cr{height:96dvh}input{font-size:16px}}
  `;document.head.append(style)
  let frame=document.createElement('div');frame.id='frame';frame.append(...html.body.children)
- document.body.innerHTML='<div id=strip><button id=menu>☰ LIFE</button><button hidden id=reopen>Update ready · reopen</button><button id=ss></button></div><dialog id=panel></dialog>'
+ document.body.innerHTML='<button hidden id=reopen>Update ready \u00b7 reopen</button><dialog id=panel></dialog>'
  document.body.append(frame)
- $('#menu').onclick=()=>document.body.classList.toggle('menu')
- $('nav').addEventListener('click',e=>{if(e.target.closest('button'))document.body.classList.remove('menu')})
+ const head=frame.querySelector('section header')||frame.querySelector('header')||frame
+ const menu=document.createElement('button'),gear=document.createElement('button')
+ menu.id='menu';menu.textContent='\u2630';menu.setAttribute('aria-label','LIFE menu')
+ gear.id='ss';gear.textContent='\u2699\ufe0e';gear.setAttribute('aria-label','Sync settings')
+ head.prepend(menu);head.append(gear)
+ function drawer(open){
+  document.body.classList.toggle('menu',open)
+  menu.setAttribute('aria-expanded',String(open))
+  const side=frame.querySelector('aside')
+  if(open&&side)side.prepend(menu);else head.prepend(menu)
+ }
+ menu.onclick=()=>drawer(!document.body.classList.contains('menu'))
+ $('nav').addEventListener('click',e=>{if(e.target.closest('button'))drawer(false)})
  $('#reopen').onclick=()=>{if(!window.lifeView.editingKey()&&!failed&&!writing)queue.then(()=>{if(!failed)location.reload()})}
  window.loadArchive=async t=>{try{await script(await asset('records-data.js'));t.onload()}catch{t.onerror()}}
  await script(await asset('library.js'))
@@ -464,12 +478,17 @@ async function boot(){
  let records=dec.decode(await asset('records.js')).replace("t.src='records-data.js';","t.type='application/json';").replace('document.head.append(t)','document.head.append(t);window.loadArchive(t)')
  await script(records)
  const panel=$('#panel'),count=()=>Object.values(box).filter(v=>v.pending).length
- show=()=>$('#ss').textContent=failed?'Storage error · keep open':writing?'Saving · keep open':(Object.values(box).some(r=>r.conflict)?'Review conflicts · ':'')+(label||'Last sync '+(last||'never'))+' · '+count()+' pending'
+ show=()=>{
+ const text=failed?'Storage error · keep open':writing?'Saving · keep open':(Object.values(box).some(r=>r.conflict)?'Review conflicts · ':'')+(label||'Last sync '+(last||'never'))+' · '+count()+' pending'
+ gear.title=text;gear.setAttribute('aria-label','Sync settings. '+text)
+ const alert=failed||writing||Object.values(box).some(r=>r.conflict)
+ gear.classList.toggle('warn',!!alert);gear.textContent=failed?'Storage error - keep open':writing?'Saving...':alert?'Review conflicts':'\u2699\ufe0e'
+ }
  $('#ss').onclick=()=>{
  panel.replaceChildren()
  function add(tag,text,click){let el=document.createElement(tag);el.textContent=text;if(click)el.onclick=click;panel.append(el)}
 
- add('h3','LIFE Sync')
+ add('h3','LIFE Sync');add('p',gear.title)
  if(failed&&recoverable.size){
   add('button','Retry local save',async()=>{panel.close();await retryLocal()})
   panel.lastElementChild.id='retryLocal'

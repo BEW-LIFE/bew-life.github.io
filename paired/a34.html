@@ -1,5 +1,5 @@
 <!doctype html><html lang=en><head><meta charset=utf-8>
-<meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name=viewport content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name=referrer content=no-referrer>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';manifest-src 'self';worker-src 'self';script-src 'self' 'unsafe-inline' data: https://accounts.google.com/gsi/client;connect-src data: https://accounts.google.com/gsi/ https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/;style-src 'unsafe-inline' data: https://accounts.google.com/gsi/style;frame-src 'self' about: https://accounts.google.com/gsi/;img-src 'self' data: blob:;media-src blob: data:;font-src data:;base-uri 'none';form-action 'none'">
 <title>Whiteboard</title>
@@ -16,6 +16,9 @@ button,a{font:inherit;font-size:16px;border-radius:10px;color:#202127;background
 button:disabled{opacity:.55}button#drive{color:#f6f6f8;background:#303340}
 p{margin:4px 12px;font-size:14px}#status{color:#514121}main{flex:1;min-height:0;background:#f3efe6;color:#193633}
 section{padding:24px}a{display:inline-block}h1{font:36px Georgia}
+html,body{width:100%;max-width:100%;overscroll-behavior:none;touch-action:pan-x pan-y;overflow:hidden;margin:0;height:100dvh;box-sizing:border-box}
+body{position:fixed;inset:0}#host{min-width:0;overflow:auto;overscroll-behavior:none}#host:has(iframe){overflow:hidden}
+#gate{max-height:80dvh;overflow:auto}input,textarea,select{font-size:max(16px,1em)}
 </style></head><body data-start="34">
 <header><button id=back hidden disabled>Back</button><button id=drive hidden disabled>Connect</button><button id=retry hidden disabled>Resume</button></header>
 <p role=status id=status>Checking this device…</p><p id=edits></p>

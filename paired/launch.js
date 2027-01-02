@@ -171,7 +171,7 @@ function mount(host,assets,state,anchor='',file='index.html'){
  const render=(state,temporary)=>{
   const values=JSON.stringify(JSON.stringify([assets,state,anchor,temporary])).replaceAll('<','\\u003c')
   const setup='<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+policy+'"><script>('+child.toString()+')(...JSON.parse('+values+'))</script>'
-  return '<!doctype html><html><head>'+setup+html.replace(/^[\s\S]*?<html\b[^>]*>/i,'').replace(/^\s*<head[^>]*>/i,'')
+  return '<!doctype html><html><head>' +setup+'<style>html,body{overscroll-behavior:none;touch-action:pan-x pan-y}input,textarea,select{font-size:max(16px,1em)}</style>'+html.replace(/^[\s\S]*?<html\b[^>]*>/i,'').replace(/^\s*<head[^>]*>/i,'')
  }
  const frame=document.createElement('iframe')
  frame.setAttribute('sandbox',assets['index.html']&&file==='index.html'&&html.includes('name="life-app" content="7"')?'allow-scripts allow-downloads':'allow-scripts')
@@ -1787,7 +1787,7 @@ function showFileHistory(next){
  #appSettings #drive{color:white;background:#303340}
  #appTitle{display:block;padding:4px 10px}
  body.appReady #appSettings{position:fixed;z-index:20;top:calc(env(safe-area-inset-top) + 54px);right:8px;max-width:min(380px,calc(100vw - 16px));border-radius:16px;box-shadow:0 4px 28px #0003;overflow-wrap:anywhere}
- #appSync{position:fixed;z-index:21;right:env(safe-area-inset-right,0px);top:env(safe-area-inset-top);touch-action:none;user-select:none;-webkit-user-select:none;min-width:44px;font:24px/1 system-ui;border-radius:50%;background:#f6f6f8e8;color:#202127;box-shadow:0 1px 6px #0002}
+ #appSync{position:fixed;z-index:21;right:env(safe-area-inset-right,0px);top:env(safe-area-inset-top);touch-action:none;user-select:none;-webkit-user-select:none;min-width:44px;font:19px/1 system-ui;border-radius:0;background:transparent;color:white;mix-blend-mode:difference;opacity:.76;box-shadow:none}
  #appSync.attention:after{content:'';position:absolute;right:3px;top:4px;background:#b34b12;width:10px;height:10px;border-radius:50%}
  #appSettings[hidden],#appSync[hidden]{display:none}
  `
